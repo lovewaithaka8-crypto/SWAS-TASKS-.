@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   Database,
   Download,
+  Edit3,
   ExternalLink,
   FolderKanban,
   Globe,
@@ -59,6 +60,7 @@ import {
   type WalletLedgerEntry,
   type WithdrawalRequest,
 } from '../types/marketplace';
+import { InstitutionLogo } from './InstitutionLogo';
 
 type AdminOpsTab =
   | 'diagnostics'
@@ -97,6 +99,8 @@ interface AdminOperationsPagesProps {
   announcements: Announcement[];
   auditLogs: OperationalAuditLog[];
   securityEvents: SecurityEvent[];
+  allowDepartmentAccess?: boolean;
+  initialTab?: AdminOpsTab;
 }
 
 export function AdminOperationsPages({
@@ -115,19 +119,26 @@ export function AdminOperationsPages({
   announcements,
   auditLogs,
   securityEvents,
+  allowDepartmentAccess = false,
+  initialTab = 'submissions',
 }: AdminOperationsPagesProps) {
   const { firebaseUser, isSuperAdmin } = useAuth();
-  const [activeTab, setActiveTab] = useState<AdminOpsTab>('submissions');
+  const hasAccess = isSuperAdmin || allowDepartmentAccess;
+  const [activeTab, setActiveTab] = useState<AdminOpsTab>(initialTab);
   const [health, setHealth] = useState<FirebaseAdminHealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [sweepBusy, setSweepBusy] = useState(false);
   const [globalNotice, setGlobalNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
   const clientDiag = useMemo(() => getFirebaseConfigDiagnostics(), []);
 
   const loadHealth = async () => {
-    if (!firebaseUser || !isSuperAdmin) return;
+    if (!firebaseUser || !hasAccess) return;
     setHealthLoading(true);
     setHealthError(null);
     try {
@@ -142,9 +153,9 @@ export function AdminOperationsPages({
 
   useEffect(() => {
     void loadHealth();
-  }, [firebaseUser?.uid, isSuperAdmin]);
+  }, [firebaseUser?.uid, hasAccess]);
 
-  if (!isSuperAdmin) {
+  if (!hasAccess) {
     return (
       <div className="swas-card rounded-[14px] p-8 text-center space-y-2">
         <ShieldAlert className="w-8 h-8 text-[#d34552] mx-auto" />
@@ -782,6 +793,18 @@ function TasksAndCategoriesTab({
   const [catName, setCatName] = useState('');
   const [catDesc, setCatDesc] = useState('');
   const [catAutoAllowed, setCatAutoAllowed] = useState(true);
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
+
+  // Task Inline Edit state
+  const [editingTask, setEditingTask] = useState<MarketplaceTask | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editBudgetKes, setEditBudgetKes] = useState('');
+  const [editMaxSlots, setEditMaxSlots] = useState('');
+  const [editDeadline, setEditDeadline] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editInstructions, setEditInstructions] = useState('');
+  const [editAutoApprove, setEditAutoApprove] = useState(true);
 
   const operationalTasks = useMemo(
     () =>
@@ -794,6 +817,51 @@ function TasksAndCategoriesTab({
       ),
     [allTasks]
   );
+
+  const handleStartEditTask = (task: MarketplaceTask) => {
+    setEditingTask(task);
+    setEditTitle(task.title);
+    setEditCategory(task.category);
+    setEditBudgetKes(String(task.budgetKes));
+    setEditMaxSlots(String(task.maxSlots ?? 1));
+    setEditDeadline(task.deadline);
+    setEditDescription(task.description);
+    setEditInstructions(task.instructions || '');
+    setEditAutoApprove(task.autoApprovalEligible !== false && !task.manualReviewOnly);
+    setNotice(null);
+  };
+
+  const handleSaveTaskEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !editingTask) return;
+    setBusy(true);
+    setNotice(null);
+    const matchedCat = taskCategories.find((c) => c.name === editCategory);
+    try {
+      await adminUpdateOperationalTask(firebaseUser, editingTask.id, {
+        title: editTitle.trim(),
+        category: editCategory,
+        categoryId: matchedCat?.id,
+        description: editDescription.trim(),
+        instructions: (editInstructions || editDescription).trim(),
+        budgetKes: Number(editBudgetKes),
+        maxSlots: Number(editMaxSlots),
+        deadline: editDeadline,
+        autoApprovalEligible: editAutoApprove,
+        manualReviewOnly: !editAutoApprove,
+        changeNote: 'Admin task details edited',
+      });
+      setNotice({ ok: true, text: `Updated operational task "${editTitle.trim()}".` });
+      setEditingTask(null);
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to save task edits.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -910,6 +978,7 @@ function TasksAndCategoriesTab({
   const handleToggleCategory = async (cat: TaskCategoryConfig) => {
     if (!firebaseUser) return;
     setBusy(true);
+    setNotice(null);
     try {
       await adminSaveCategory(firebaseUser, {
         id: cat.id,
@@ -918,6 +987,15 @@ function TasksAndCategoriesTab({
         order: cat.order,
         enabled: !cat.enabled,
         autoApprovalAllowed: cat.autoApprovalAllowed,
+      });
+      setNotice({
+        ok: true,
+        text: `Category "${cat.name}" ${cat.enabled ? 'disabled' : 'enabled'}.`,
+      });
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to toggle category status.',
       });
     } finally {
       setBusy(false);
@@ -930,6 +1008,7 @@ function TasksAndCategoriesTab({
     setNotice(null);
     try {
       await adminDeleteCategory(firebaseUser, cat.id);
+      setConfirmDeleteCatId(null);
       setNotice({ ok: true, text: `Deleted category "${cat.name}".` });
     } catch (err) {
       setNotice({
@@ -1100,6 +1179,129 @@ function TasksAndCategoriesTab({
         <h3 className="swas-heading-section">
           Operational Tasks Inventory ({operationalTasks.length})
         </h3>
+        {editingTask && (
+          <form
+            onSubmit={handleSaveTaskEdit}
+            className="p-4 rounded-[11px] bg-[#f4f8ff] border border-[#b7cff0] space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[13px] font-bold text-[#102b50]">
+                Editing Operational Task: {editingTask.title}
+              </p>
+              <button
+                type="button"
+                onClick={() => setEditingTask(null)}
+                className="text-[12px] font-semibold text-[#5b6d85] hover:underline cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-2">
+                <label className="block swas-label mb-1">Title</label>
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  maxLength={120}
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full px-3 py-2 swas-input bg-white border border-[#d7e2ef] rounded-[8px]"
+                />
+              </div>
+              <div>
+                <label className="block swas-label mb-1">Category</label>
+                <select
+                  value={editCategory}
+                  onChange={(e) => setEditCategory(e.target.value)}
+                  className="w-full px-3 py-2 swas-input bg-white border border-[#d7e2ef] rounded-[8px]"
+                >
+                  {(taskCategories.length > 0
+                    ? taskCategories.filter((c) => c.enabled).map((c) => c.name)
+                    : [...OPERATIONAL_TASK_CATEGORIES]
+                  ).map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block swas-label mb-1">Reward (KES)</label>
+                <input
+                  type="number"
+                  required
+                  min={50}
+                  max={5000000}
+                  value={editBudgetKes}
+                  onChange={(e) => setEditBudgetKes(e.target.value)}
+                  className="w-full px-3 py-2 swas-input tabular-nums bg-white border border-[#d7e2ef] rounded-[8px]"
+                />
+              </div>
+              <div>
+                <label className="block swas-label mb-1">Max Slots</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={10000}
+                  value={editMaxSlots}
+                  onChange={(e) => setEditMaxSlots(e.target.value)}
+                  className="w-full px-3 py-2 swas-input tabular-nums bg-white border border-[#d7e2ef] rounded-[8px]"
+                />
+              </div>
+              <div>
+                <label className="block swas-label mb-1">Deadline</label>
+                <input
+                  type="date"
+                  required
+                  value={editDeadline}
+                  onChange={(e) => setEditDeadline(e.target.value)}
+                  className="w-full px-3 py-2 swas-input bg-white border border-[#d7e2ef] rounded-[8px]"
+                />
+              </div>
+              <div className="md:col-span-3">
+                <label className="block swas-label mb-1">Description</label>
+                <textarea
+                  required
+                  minLength={15}
+                  maxLength={4000}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  className="w-full min-h-[72px] px-3 py-2 swas-input bg-white border border-[#d7e2ef] rounded-[8px]"
+                />
+              </div>
+              <div className="md:col-span-3">
+                <label className="block swas-label mb-1">Instructions</label>
+                <textarea
+                  maxLength={4000}
+                  value={editInstructions}
+                  onChange={(e) => setEditInstructions(e.target.value)}
+                  className="w-full min-h-[64px] px-3 py-2 swas-input bg-white border border-[#d7e2ef] rounded-[8px]"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-[12px] text-[#42556f] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editAutoApprove}
+                  onChange={(e) => setEditAutoApprove(e.target.checked)}
+                />
+                Eligible for 90-minute automatic approval
+              </label>
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[8px] swas-btn-primary text-[12px] disabled:opacity-60 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Save Task Updates
+              </button>
+            </div>
+          </form>
+        )}
+
         {operationalTasks.length === 0 ? (
           <p className="swas-body text-[#75869d]">No operational tasks created or imported yet.</p>
         ) : (
@@ -1118,6 +1320,15 @@ function TasksAndCategoriesTab({
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleStartEditTask(t)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[7px] bg-white border border-[#dce5f0] text-[#1265c8] text-[12px] font-semibold cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    Edit
+                  </button>
                   <button
                     type="button"
                     disabled={busy}
@@ -1237,15 +1448,35 @@ function TasksAndCategoriesTab({
                   >
                     {cat.enabled ? 'Disable' : 'Enable'}
                   </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleDeleteCategory(cat)}
-                    aria-label={`Delete ${cat.name}`}
-                    className="p-1.5 rounded-[6px] bg-[#fff0f0] text-[#d34552] cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmDeleteCatId === cat.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDeleteCategory(cat)}
+                        className="px-2 py-1 rounded-[6px] bg-[#d34552] text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteCatId(null)}
+                        className="px-1.5 py-1 rounded-[6px] bg-white border border-[#dce5f0] text-[11px] text-[#5b6d85] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDeleteCatId(cat.id)}
+                      aria-label={`Delete ${cat.name}`}
+                      className="p-1.5 rounded-[6px] bg-[#fff0f0] text-[#d34552] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -1267,6 +1498,7 @@ function GwenoSourcesTab({
   taskCategories: TaskCategoryConfig[];
 }) {
   const { firebaseUser } = useAuth();
+  const [selectedSourceId, setSelectedSourceId] = useState<string>('gweno_hub');
   const [sourceName, setSourceName] = useState('GWENO HUB');
   const [sourceWebsite, setSourceWebsite] = useState('https://www.gweno.business/');
   const [sourceType, setSourceType] = useState<'GWENO_HUB' | 'AUTHORIZED_PARTNER'>('GWENO_HUB');
@@ -1288,6 +1520,46 @@ function GwenoSourcesTab({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const handleLoadSource = (src: TaskSourceConfig) => {
+    setSelectedSourceId(src.id);
+    setSourceType(src.sourceType === 'GWENO_HUB' ? 'GWENO_HUB' : 'AUTHORIZED_PARTNER');
+    setSourceName(src.name);
+    setSourceWebsite(src.websiteUrl);
+    setPermissionConfirmed(Boolean(src.permissionConfirmed));
+    setRedistributionConfirmed(Boolean(src.redistributionRightsConfirmed));
+    setNotice({ ok: true, text: `Loaded authorized source "${src.name}" (${src.id}).` });
+  };
+
+  const handleToggleSource = async (src: TaskSourceConfig) => {
+    if (!firebaseUser) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await adminSaveTaskSource(firebaseUser, {
+        id: src.id,
+        name: src.name,
+        websiteUrl: src.websiteUrl,
+        sourceType: src.sourceType === 'GWENO_HUB' ? 'GWENO_HUB' : 'AUTHORIZED_PARTNER',
+        importMethod: src.importMethod || 'permitted_manual_entry',
+        enabled: !src.enabled,
+        permissionConfirmed: true,
+        redistributionRightsConfirmed: true,
+        attributionRequired: src.attributionRequired !== false,
+      });
+      setNotice({
+        ok: true,
+        text: `Source "${src.name}" ${src.enabled ? 'disabled' : 'enabled'}.`,
+      });
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to update source state.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRegisterSource = async () => {
     if (!firebaseUser) return;
     if (!permissionConfirmed || !redistributionConfirmed) {
@@ -1300,8 +1572,10 @@ function GwenoSourcesTab({
     setBusy(true);
     setNotice(null);
     try {
+      const targetId =
+        sourceType === 'GWENO_HUB' ? 'gweno_hub' : selectedSourceId || undefined;
       const res = await adminSaveTaskSource(firebaseUser, {
-        id: sourceType === 'GWENO_HUB' ? 'gweno_hub' : undefined,
+        id: targetId,
         name: sourceName.trim(),
         websiteUrl: sourceWebsite.trim(),
         sourceType,
@@ -1311,6 +1585,7 @@ function GwenoSourcesTab({
         redistributionRightsConfirmed: true,
         attributionRequired: true,
       });
+      setSelectedSourceId(res.id);
       setNotice({ ok: true, text: `Saved authorized task source "${sourceName}" (${res.id}).` });
     } catch (err) {
       setNotice({
@@ -1337,7 +1612,7 @@ function GwenoSourcesTab({
     const matchedCat = taskCategories.find((c) => c.name === category);
     try {
       const res = await adminImportExternalTask(firebaseUser, {
-        sourceId: sourceType === 'GWENO_HUB' ? 'gweno_hub' : undefined,
+        sourceId: sourceType === 'GWENO_HUB' ? 'gweno_hub' : selectedSourceId || undefined,
         sourceName: sourceName.trim(),
         sourceWebsite: sourceWebsite.trim(),
         sourceType,
@@ -1419,8 +1694,11 @@ function GwenoSourcesTab({
                 const val = e.target.value as 'GWENO_HUB' | 'AUTHORIZED_PARTNER';
                 setSourceType(val);
                 if (val === 'GWENO_HUB') {
+                  setSelectedSourceId('gweno_hub');
                   setSourceName('GWENO HUB');
                   setSourceWebsite('https://www.gweno.business/');
+                } else {
+                  setSelectedSourceId('');
                 }
               }}
               className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
@@ -1613,6 +1891,48 @@ function GwenoSourcesTab({
           {busy ? 'Importing...' : 'Import Authorized External Task'}
         </button>
       </form>
+
+      {/* Registered Task Sources */}
+      {taskSources.length > 0 && (
+        <div className="swas-card rounded-[14px] p-6 space-y-3">
+          <h3 className="swas-heading-section">
+            Registered Authorized Sources ({taskSources.length})
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {taskSources.map((src) => (
+              <div
+                key={src.id}
+                className="p-3.5 rounded-[10px] bg-[#f9fbfe] border border-[#dce5f0] flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold text-[#172b46] truncate">{src.name}</p>
+                  <p className="swas-meta truncate">
+                    {src.sourceType} · {src.websiteUrl} · {src.enabled ? 'Enabled' : 'Disabled'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleLoadSource(src)}
+                    className="px-2.5 py-1 rounded-[7px] bg-[#e9f2ff] text-[#1265c8] text-[11px] font-semibold cursor-pointer"
+                  >
+                    Load
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleToggleSource(src)}
+                    className="px-2.5 py-1 rounded-[7px] bg-white border border-[#dce5f0] text-[#42556f] text-[11px] font-semibold cursor-pointer"
+                  >
+                    {src.enabled ? 'Disable' : 'Enable'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Import History */}
       <div className="swas-card rounded-[14px] p-6 space-y-3">
@@ -2189,9 +2509,16 @@ function WithdrawalsAndLedgerTab({
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const handleAction = async (
-    action: 'approve_for_payment' | 'mark_processing' | 'mark_paid' | 'reject' | 'hold'
+    action: 'approve_for_payment' | 'mark_processing' | 'mark_paid' | 'reject' | 'hold' | 'requeue'
   ) => {
     if (!firebaseUser || !selectedWd) return;
+    if (action === 'reject' && reasonNote.trim().length < 3) {
+      setNotice({
+        ok: false,
+        text: 'Enter a clear rejection reason before rejecting and releasing reserved funds.',
+      });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -2263,13 +2590,23 @@ function WithdrawalsAndLedgerTab({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-[14px] font-bold text-[#172b46]">
-                        {w.institutionName || w.method} · {w.maskedDestination || w.destination}
-                      </p>
-                      <p className="swas-meta">
-                        User: {w.userId.slice(0, 12)} · Ref: {w.reference || w.id}
-                      </p>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <InstitutionLogo
+                        institutionId={w.institutionId || w.method}
+                        institutionName={w.institutionName || w.method}
+                        category={w.category}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-bold text-[#172b46] truncate">
+                          {w.institutionName || w.method}
+                          {w.cryptoNetwork ? ` · ${w.cryptoNetwork}` : ''} ·{' '}
+                          {w.maskedDestination || w.destination}
+                        </p>
+                        <p className="swas-meta">
+                          User: {w.userId.slice(0, 12)} · Ref: {w.reference || w.id}
+                        </p>
+                      </div>
                     </div>
                     <div className="text-right">
                       <span className="block text-[14px] font-bold text-[#172b46] tabular-nums">
@@ -2294,10 +2631,23 @@ function WithdrawalsAndLedgerTab({
             </p>
           ) : (
             <div className="space-y-3 text-[13px]">
-              <div className="p-3 rounded-[9px] bg-[#f8fbff] border border-[#dce5f0] space-y-1">
-                <p>
-                  <strong>Ref:</strong> {selectedWd.reference || selectedWd.id}
-                </p>
+              <div className="p-3 rounded-[9px] bg-[#f8fbff] border border-[#dce5f0] space-y-2">
+                <div className="flex items-center gap-3">
+                  <InstitutionLogo
+                    institutionId={selectedWd.institutionId || selectedWd.method}
+                    institutionName={selectedWd.institutionName || selectedWd.method}
+                    category={selectedWd.category}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#172b46] truncate">
+                      {selectedWd.institutionName || selectedWd.method}
+                    </p>
+                    <p className="swas-meta">
+                      Ref: {selectedWd.reference || selectedWd.id}
+                    </p>
+                  </div>
+                </div>
                 <p>
                   <strong>Amount:</strong>{' '}
                   {formatCurrency(selectedWd.amountKes, selectedWd.currency || 'KES')}
@@ -2335,40 +2685,67 @@ function WithdrawalsAndLedgerTab({
                   className="w-full min-h-[68px] px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[8px]"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleAction('approve_for_payment')}
-                  className="py-2 px-3 rounded-[8px] bg-[#e9f2ff] text-[#1265c8] text-[12px] font-semibold cursor-pointer"
-                >
-                  Approve for Payment
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleAction('mark_processing')}
-                  className="py-2 px-3 rounded-[8px] bg-[#102b50] text-white text-[12px] font-semibold cursor-pointer"
-                >
-                  Mark Processing
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || selectedWd.status === 'PAID' || selectedWd.status === 'paid'}
-                  onClick={() => void handleAction('mark_paid')}
-                  className="py-2 px-3 rounded-[8px] bg-[#15966b] text-white text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  Confirm Paid
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || selectedWd.status === 'PAID' || selectedWd.status === 'paid'}
-                  onClick={() => void handleAction('reject')}
-                  className="py-2 px-3 rounded-[8px] bg-[#d34552] text-white text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  Reject &amp; Release
-                </button>
-              </div>
+              {(() => {
+                const isFinal =
+                  selectedWd.status === 'PAID' ||
+                  selectedWd.status === 'paid' ||
+                  selectedWd.status === 'REJECTED' ||
+                  selectedWd.status === 'rejected' ||
+                  selectedWd.status === 'CANCELLED' ||
+                  selectedWd.status === 'cancelled';
+                return (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleAction('approve_for_payment')}
+                      className="py-2 px-3 rounded-[8px] bg-[#e9f2ff] text-[#1265c8] text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Approve for Payment
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleAction('mark_processing')}
+                      className="py-2 px-3 rounded-[8px] bg-[#102b50] text-white text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Mark Processing
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleAction('mark_paid')}
+                      className="py-2 px-3 rounded-[8px] bg-[#15966b] text-white text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Confirm Paid
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleAction('reject')}
+                      className="py-2 px-3 rounded-[8px] bg-[#d34552] text-white text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Reject &amp; Release
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleAction('hold')}
+                      className="py-2 px-3 rounded-[8px] bg-[#fff8ec] border border-[#f5dca8] text-[#8a5708] text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Place on Hold
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleAction('requeue')}
+                      className="py-2 px-3 rounded-[8px] bg-[#f3f6fa] border border-[#d7e2ef] text-[#42556f] text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Re-Queue Review
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>

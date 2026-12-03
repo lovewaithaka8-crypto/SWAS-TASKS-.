@@ -16,7 +16,6 @@ import {
   Gavel,
   HelpCircle,
   Home,
-  Landmark,
   LayoutDashboard,
   Layers,
   ListChecks,
@@ -32,9 +31,6 @@ import {
   Search,
   Settings,
   Shield,
-  ShieldAlert,
-  SlidersHorizontal,
-  Timer,
   User,
   Wallet,
   X,
@@ -190,6 +186,7 @@ const ROUTE_META: Record<WorkspaceRoute, { title: string; section: string }> = {
   'my-policies': { title: 'My Accepted Policies', section: 'Account & Governance' },
   'policy-updates': { title: 'Policy Updates', section: 'Account & Governance' },
   'control-centre': { title: 'Central Control Centre', section: 'Control Centre' },
+  'staff-workplace': { title: 'Staff Department Workplace', section: 'Control Centre' },
   'admin-operations': { title: 'Operations & 90-Min Review', section: 'Control Centre' },
   'financial-control': { title: 'Financial Control & Payouts', section: 'Control Centre' },
   'policy-control': { title: 'Policy Control Centre', section: 'Control Centre' },
@@ -252,7 +249,14 @@ export function WorkspaceShell({
   onNavigatePublicHome,
   onSignOut,
 }: WorkspaceShellProps) {
-  const { firebaseUser, userPrivate, isSuperAdmin } = useAuth();
+  const {
+    firebaseUser,
+    userPrivate,
+    isSuperAdmin,
+    authorizedWorkspaces,
+    activeWorkspace,
+    switchWorkspace,
+  } = useAuth();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -354,21 +358,8 @@ export function WorkspaceShell({
       },
     ];
 
-    if (isSuperAdmin) {
-      groups.push({
-        heading: 'CENTRAL CONTROL CENTRE',
-        items: [
-          { route: 'control-centre', label: 'Control Centre', icon: ShieldAlert },
-          { route: 'admin-operations', label: 'Operations & Review', icon: Timer },
-          { route: 'financial-control', label: 'Financial Control', icon: Landmark },
-          { route: 'policy-control', label: 'Policy Control', icon: Scale },
-          { route: 'platform-settings', label: 'Platform Email Settings', icon: SlidersHorizontal },
-        ],
-      });
-    }
-
     return groups;
-  }, [isWorker, isSuperAdmin, unreadMsgCount, unreadNotifCount, pendingPolicyCount]);
+  }, [isWorker, unreadMsgCount, unreadNotifCount, pendingPolicyCount]);
 
   const mobileTabs: NavEntry[] = useMemo(
     () =>
@@ -402,7 +393,7 @@ export function WorkspaceShell({
   const handleHeaderSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!headerSearch.trim()) return;
-    if (isWorker && route !== 'browse-tasks') {
+    if (isWorker && route !== 'browse-tasks' && route !== 'operational-tasks') {
       onNavigate('browse-tasks');
     } else if (!isWorker && route !== 'manage-tasks' && route !== 'received-bids') {
       onNavigate('manage-tasks');
@@ -634,6 +625,23 @@ export function WorkspaceShell({
                 </span>
               )}
             </button>
+
+            {authorizedWorkspaces.length > 1 && (
+              <select
+                aria-label="Switch Authorized Workspace"
+                value={activeWorkspace || role}
+                onChange={(e) =>
+                  switchWorkspace(e.target.value as typeof authorizedWorkspaces[number]['id'])
+                }
+                className="hidden sm:block text-[12px] font-semibold text-[#102b50] bg-[#eef5ff] border border-[#cadbf4] rounded-[9px] px-2.5 py-1.5 cursor-pointer"
+              >
+                {authorizedWorkspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.label}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <div className="relative">
               <button

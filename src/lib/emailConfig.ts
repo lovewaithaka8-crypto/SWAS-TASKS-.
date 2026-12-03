@@ -1,11 +1,11 @@
 export const OFFICIAL_EMAIL_IDENTITY = {
   platformName: 'SWAS TASKS',
-  officialEmail: 'swastaskorg@gmail.com',
+  officialEmail: 'noreply@swastasks.org',
   senderName: 'SWAS TASKS',
   replyTo: 'swastaskorg@gmail.com',
 } as const;
 
-export const SUPER_ADMIN_EMAIL = 'lovewaithaka8@gmail.com';
+export const SUPER_ADMIN_EMAIL = 'sswastasksorg@gmail.com';
 
 export type EmailSurfaceScope = 'website' | 'control_centre';
 

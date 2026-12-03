@@ -15,6 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { OFFICIAL_EMAIL_IDENTITY } from '../lib/emailConfig';
 import {
   BASELINE_POLICY_REVISIONS,
   reorderPolicyCategories,
@@ -250,6 +251,8 @@ export function AdminPolicyControlPages({
     e.preventDefault();
     if (!firebaseUser || !catTitle.trim()) return;
     setCatBusy(true);
+    setEditorError(null);
+    setEditorFeedback(null);
     try {
       const slug = sanitizeFirestoreId(catTitle.toLowerCase());
       await savePolicyCategory(firebaseUser.uid, {
@@ -261,9 +264,12 @@ export function AdminPolicyControlPages({
         order: categories.length + 1,
         enabled: true,
       });
+      setEditorFeedback(`Policy category "${catTitle.trim()}" created.`);
       setCatCode('');
       setCatTitle('');
       setCatDescription('');
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Unable to save policy category.');
     } finally {
       setCatBusy(false);
     }
@@ -273,18 +279,36 @@ export function AdminPolicyControlPages({
     if (!firebaseUser) return;
     const target = index + dir;
     if (target < 0 || target >= categories.length) return;
-    const next = [...categories];
-    const [moved] = next.splice(index, 1);
-    next.splice(target, 0, moved);
-    await reorderPolicyCategories(firebaseUser.uid, next);
+    setCatBusy(true);
+    setEditorError(null);
+    try {
+      const next = [...categories];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      await reorderPolicyCategories(firebaseUser.uid, next);
+      setEditorFeedback('Policy category order updated.');
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Unable to reorder categories.');
+    } finally {
+      setCatBusy(false);
+    }
   };
 
   const handleToggleCategoryEnabled = async (cat: PolicyCategory) => {
     if (!firebaseUser) return;
-    await savePolicyCategory(firebaseUser.uid, {
-      ...cat,
-      enabled: !cat.enabled,
-    });
+    setCatBusy(true);
+    setEditorError(null);
+    try {
+      await savePolicyCategory(firebaseUser.uid, {
+        ...cat,
+        enabled: !cat.enabled,
+      });
+      setEditorFeedback(`Category "${cat.title}" is now ${cat.enabled ? 'hidden' : 'visible'}.`);
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Unable to update category visibility.');
+    } finally {
+      setCatBusy(false);
+    }
   };
 
   // Revisions for side-by-side comparison
@@ -736,7 +760,7 @@ export function AdminPolicyControlPages({
                           checked={sendOfficialEmail}
                           onChange={(e) => setSendOfficialEmail(e.target.checked)}
                         />
-                        Send official email via swastaskorg@gmail.com
+                        Send official email via {OFFICIAL_EMAIL_IDENTITY.officialEmail}
                       </label>
                     </div>
                   </div>
@@ -889,7 +913,18 @@ export function AdminPolicyControlPages({
 
       {/* TAB 2: Categories Manager */}
       {tab === 'categories' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="space-y-4">
+          {editorFeedback && (
+            <div className="p-3 rounded-[9px] bg-[#eaf8f2] border border-[#bce8d4] text-[13px] text-[#15966b]">
+              {editorFeedback}
+            </div>
+          )}
+          {editorError && (
+            <div className="p-3 rounded-[9px] bg-[#fff0f0] border border-[#f1c7c7] text-[13px] text-[#d34552]">
+              {editorError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form onSubmit={handleCreateCategory} className="lg:col-span-4 swas-card rounded-[14px] p-5 space-y-4">
             <h3 className="swas-heading-card">Create Policy Category</h3>
             <div>
@@ -951,7 +986,7 @@ export function AdminPolicyControlPages({
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    disabled={idx === 0}
+                    disabled={catBusy || idx === 0}
                     onClick={() => handleMoveCategory(idx, -1)}
                     aria-label="Move category up"
                     className="p-1.5 rounded-[7px] border border-[#dce5f0] disabled:opacity-40 cursor-pointer"
@@ -960,7 +995,7 @@ export function AdminPolicyControlPages({
                   </button>
                   <button
                     type="button"
-                    disabled={idx === categories.length - 1}
+                    disabled={catBusy || idx === categories.length - 1}
                     onClick={() => handleMoveCategory(idx, 1)}
                     aria-label="Move category down"
                     className="p-1.5 rounded-[7px] border border-[#dce5f0] disabled:opacity-40 cursor-pointer"
@@ -969,14 +1004,16 @@ export function AdminPolicyControlPages({
                   </button>
                   <button
                     type="button"
+                    disabled={catBusy}
                     onClick={() => handleToggleCategoryEnabled(cat)}
-                    className="px-2.5 py-1.5 rounded-[7px] border border-[#dce5f0] text-[12px] font-semibold text-[#42556f] cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-[7px] border border-[#dce5f0] text-[12px] font-semibold text-[#42556f] disabled:opacity-40 cursor-pointer"
                   >
                     {cat.enabled ? 'Disable' : 'Enable'}
                   </button>
                 </div>
               </div>
             ))}
+          </div>
           </div>
         </div>
       )}

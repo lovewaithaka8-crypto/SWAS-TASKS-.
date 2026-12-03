@@ -37,12 +37,14 @@ import type {
   WithdrawalRequest,
   WithdrawalStatus,
 } from '../types/marketplace';
+import { InstitutionLogo } from './InstitutionLogo';
 
 interface AdminFinancialControlPagesProps {
   financialConfig: FinancialPlatformConfig;
   allWithdrawals: WithdrawalRequest[];
   allTransactions: LedgerTransaction[];
   auditLogs: FinancialAuditLog[];
+  allowDepartmentAccess?: boolean;
 }
 
 export function AdminFinancialControlPages({
@@ -50,8 +52,10 @@ export function AdminFinancialControlPages({
   allWithdrawals,
   allTransactions,
   auditLogs,
+  allowDepartmentAccess = false,
 }: AdminFinancialControlPagesProps) {
   const { firebaseUser, isSuperAdmin } = useAuth();
+  const hasAccess = isSuperAdmin || allowDepartmentAccess;
   const [activeTab, setActiveTab] = useState<'queue' | 'providers' | 'config' | 'audit'>('queue');
 
   const [providers, setProviders] = useState<ProviderIntegrationStatus[]>([]);
@@ -59,7 +63,7 @@ export function AdminFinancialControlPages({
   const [providersError, setProvidersError] = useState<string | null>(null);
 
   const loadProviders = async (verify = false) => {
-    if (!firebaseUser || !isSuperAdmin) return;
+    if (!firebaseUser || !hasAccess) return;
     setProvidersLoading(true);
     setProvidersError(null);
     try {
@@ -76,9 +80,9 @@ export function AdminFinancialControlPages({
 
   useEffect(() => {
     void loadProviders(false);
-  }, [firebaseUser?.uid, isSuperAdmin]);
+  }, [firebaseUser?.uid, hasAccess]);
 
-  if (!isSuperAdmin) {
+  if (!hasAccess) {
     return (
       <div className="swas-card rounded-[14px] p-8 text-center space-y-2">
         <ShieldAlert className="w-8 h-8 text-[#d34552] mx-auto" />
@@ -267,6 +271,10 @@ function AdminQueueSection({
 
   const handleTransition = async (nextStatus: WithdrawalStatus) => {
     if (!firebaseUser || !selectedWd) return;
+    if ((nextStatus === 'rejected' || nextStatus === 'REJECTED') && notesInput.trim().length < 3) {
+      setErrMsg('Enter a clear rejection reason in Admin Review Notes before rejecting.');
+      return;
+    }
     setBusy(true);
     setErrMsg(null);
     setNotice(null);
@@ -395,13 +403,23 @@ function AdminQueueSection({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="text-[14px] font-bold text-[#172b46]">
-                          {w.institutionName || w.method} · {w.maskedDestination || w.destination}
-                        </p>
-                        <p className="swas-meta">
-                          User: {w.userId.slice(0, 10)}... · Ref: {w.reference || w.id}
-                        </p>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <InstitutionLogo
+                          institutionId={w.institutionId || w.method}
+                          institutionName={w.institutionName || w.method}
+                          category={w.category}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-[14px] font-bold text-[#172b46] truncate">
+                            {w.institutionName || w.method}
+                            {w.cryptoNetwork ? ` · ${w.cryptoNetwork}` : ''} ·{' '}
+                            {w.maskedDestination || w.destination}
+                          </p>
+                          <p className="swas-meta">
+                            User: {w.userId.slice(0, 10)}... · Ref: {w.reference || w.id}
+                          </p>
+                        </div>
                       </div>
                       <div className="text-right">
                         <span className="block text-[14px] font-bold text-[#172b46] tabular-nums">
@@ -427,13 +445,23 @@ function AdminQueueSection({
             </p>
           ) : (
             <div className="space-y-3.5 text-[13px]">
-              <div className="p-3.5 rounded-[10px] bg-[#f3f6fa] border border-[#dce5f0] space-y-1">
-                <p>
-                  <strong>Reference:</strong> {selectedWd.reference || selectedWd.id}
-                </p>
-                <p>
-                  <strong>Institution:</strong> {selectedWd.institutionName || selectedWd.method}
-                </p>
+              <div className="p-3.5 rounded-[10px] bg-[#f3f6fa] border border-[#dce5f0] space-y-2">
+                <div className="flex items-center gap-3">
+                  <InstitutionLogo
+                    institutionId={selectedWd.institutionId || selectedWd.method}
+                    institutionName={selectedWd.institutionName || selectedWd.method}
+                    category={selectedWd.category}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#172b46] truncate">
+                      {selectedWd.institutionName || selectedWd.method}
+                    </p>
+                    <p className="swas-meta">
+                      Ref: {selectedWd.reference || selectedWd.id}
+                    </p>
+                  </div>
+                </div>
                 <p>
                   <strong>Masked Dest:</strong> {selectedWd.maskedDestination || selectedWd.destination}
                 </p>
@@ -484,60 +512,75 @@ function AdminQueueSection({
               )}
 
               <div>
-                <label className="block swas-label mb-1">Admin Review / Reconciliation Notes</label>
+                <label className="block swas-label mb-1">Admin Review / Rejection Reason / Audit Notes</label>
                 <textarea
                   maxLength={400}
                   value={notesInput}
                   onChange={(e) => setNotesInput(e.target.value)}
-                  placeholder="Optional audit note for user & ledger..."
+                  placeholder="Optional approval note, or required rejection reason..."
                   className="w-full min-h-[72px] px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleTransition('approved')}
-                  className="py-2 px-3 rounded-[8px] bg-[#e9f2ff] text-[#1265c8] text-[12px] font-semibold hover:bg-[#dcebff] cursor-pointer"
-                >
-                  Approve
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleAutomatedDispatch()}
-                  className="py-2 px-3 rounded-[8px] bg-[#102b50] text-white text-[12px] font-semibold hover:bg-[#173b6d] cursor-pointer"
-                >
-                  Attempt API Payout
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || selectedWd.status === 'paid' || selectedWd.status === 'PAID'}
-                  onClick={() => void handleTransition('paid')}
-                  className="py-2 px-3 rounded-[8px] bg-[#15966b] text-white text-[12px] font-semibold hover:brightness-95 disabled:opacity-50 cursor-pointer"
-                >
-                  Mark Manual Paid
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || selectedWd.status === 'paid' || selectedWd.status === 'PAID'}
-                  onClick={() => void handleTransition('rejected')}
-                  className="py-2 px-3 rounded-[8px] bg-[#fff0f0] border border-[#e7c0c4] text-[#d34552] text-[12px] font-semibold hover:bg-[#ffe4e4] disabled:opacity-50 cursor-pointer"
-                >
-                  Reject
-                </button>
-                {selectedWd.status === 'failed' && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleTransition('requested')}
-                    className="col-span-2 py-2 px-3 rounded-[8px] bg-[#fff8ec] border border-[#f5dca8] text-[#8a5708] text-[12px] font-semibold cursor-pointer"
-                  >
-                    Re-Queue Failed Payout for Retry
-                  </button>
-                )}
-              </div>
+              {(() => {
+                const isFinal = ['paid', 'PAID', 'rejected', 'REJECTED', 'cancelled', 'CANCELLED'].includes(
+                  selectedWd.status
+                );
+                return (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleTransition('approved')}
+                      className="py-2 px-3 rounded-[8px] bg-[#e9f2ff] text-[#1265c8] text-[12px] font-semibold hover:bg-[#dcebff] disabled:opacity-50 cursor-pointer"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleAutomatedDispatch()}
+                      className="py-2 px-3 rounded-[8px] bg-[#102b50] text-white text-[12px] font-semibold hover:bg-[#173b6d] disabled:opacity-50 cursor-pointer"
+                    >
+                      Attempt API Payout
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleTransition('paid')}
+                      className="py-2 px-3 rounded-[8px] bg-[#15966b] text-white text-[12px] font-semibold hover:brightness-95 disabled:opacity-50 cursor-pointer"
+                    >
+                      Mark Manual Paid
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleTransition('ON_HOLD')}
+                      className="py-2 px-3 rounded-[8px] bg-[#fff8ec] border border-[#f5dca8] text-[#8a5708] text-[12px] font-semibold hover:bg-[#ffefc9] disabled:opacity-50 cursor-pointer"
+                    >
+                      Put on Hold
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isFinal}
+                      onClick={() => void handleTransition('rejected')}
+                      className="col-span-2 py-2 px-3 rounded-[8px] bg-[#fff0f0] border border-[#e7c0c4] text-[#d34552] text-[12px] font-semibold hover:bg-[#ffe4e4] disabled:opacity-50 cursor-pointer"
+                    >
+                      Reject &amp; Release Reserved Funds
+                    </button>
+                    {(selectedWd.status === 'failed' || selectedWd.status === 'ON_HOLD') && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleTransition('requested')}
+                        className="col-span-2 py-2 px-3 rounded-[8px] bg-[#fff8ec] border border-[#f5dca8] text-[#8a5708] text-[12px] font-semibold cursor-pointer"
+                      >
+                        Re-Queue Payout to Pending Review
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -711,6 +754,15 @@ function AdminFinancialConfigSection({
 
   const handleSave = async () => {
     if (!firebaseUser) return;
+    const badRange = draft.institutions.find(
+      (i) => i.minWithdrawal <= 0 || i.maxWithdrawal < i.minWithdrawal || i.feeFlat < 0 || i.feePercent < 0
+    );
+    if (badRange) {
+      setErr(
+        `Invalid limits or fees for ${badRange.name}: ensure Min >= 1, Max >= Min, and fees >= 0.`
+      );
+      return;
+    }
     setBusy(true);
     setMsg(null);
     setErr(null);
@@ -977,7 +1029,8 @@ function AdminFinancialConfigSection({
               <th className="py-2 pr-3 font-semibold">Flat Fee</th>
               <th className="py-2 pr-3 font-semibold">% Fee</th>
               <th className="py-2 pr-3 font-semibold">Min</th>
-              <th className="py-2 font-semibold">Max</th>
+              <th className="py-2 pr-3 font-semibold">Max</th>
+              <th className="py-2 font-semibold">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#e1e8f2]">
@@ -991,9 +1044,22 @@ function AdminFinancialConfigSection({
                   />
                 </td>
                 <td className="py-2.5 pr-3">
-                  <div className="font-semibold text-[#172b46]">{inst.name}</div>
-                  <div className="swas-meta">
-                    {inst.countries.join(', ')} · {inst.currencies.join(', ')}
+                  <div className="flex items-center gap-2.5">
+                    <InstitutionLogo
+                      institutionId={inst.id}
+                      institutionName={inst.name}
+                      category={inst.category}
+                      size="xs"
+                    />
+                    <div>
+                      <div className="font-semibold text-[#172b46]">{inst.name}</div>
+                      <div className="swas-meta">
+                        {inst.countries.join(', ')} · {inst.currencies.join(', ')}
+                        {inst.cryptoNetworks && inst.cryptoNetworks.length > 0
+                          ? ` · ${inst.cryptoNetworks.join('/')}`
+                          : ''}
+                      </div>
+                    </div>
                   </div>
                 </td>
                 <td className="py-2.5 pr-3">
@@ -1048,7 +1114,7 @@ function AdminFinancialConfigSection({
                     className="w-24 px-2 py-1 bg-[#f9fbfe] border border-[#d7e2ef] rounded-[7px] tabular-nums"
                   />
                 </td>
-                <td className="py-2.5">
+                <td className="py-2.5 pr-3">
                   <input
                     type="number"
                     min={1}
@@ -1058,6 +1124,22 @@ function AdminFinancialConfigSection({
                     }
                     className="w-28 px-2 py-1 bg-[#f9fbfe] border border-[#d7e2ef] rounded-[7px] tabular-nums"
                   />
+                </td>
+                <td className="py-2.5">
+                  {inst.id.startsWith('custom_') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          institutions: prev.institutions.filter((x) => x.id !== inst.id),
+                        }))
+                      }
+                      className="px-2 py-1 rounded-[6px] bg-[#fff0f0] text-[#d34552] text-[11px] font-semibold hover:bg-[#ffe4e4] cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

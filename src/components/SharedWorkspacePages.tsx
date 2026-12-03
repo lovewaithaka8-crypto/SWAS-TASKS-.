@@ -3,19 +3,26 @@ import {
   Bell,
   CheckCheck,
   ExternalLink,
+  Eye,
+  EyeOff,
   HelpCircle,
   KeyRound,
   LogOut,
   MessageSquare,
   Send,
   ShieldCheck,
+  Smartphone,
+  Trash2,
+  Upload,
   UserCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { uploadAndRegisterFile } from '../lib/storageService';
 import { OFFICIAL_EMAIL_IDENTITY } from '../lib/emailConfig';
 import { dispatchPlatformEmail } from '../lib/emailService';
 import {
   createSupportTicket,
+  dismissNotification,
   markAllNotificationsRead,
   markConversationRead,
   markNotificationRead,
@@ -23,11 +30,16 @@ import {
   subscribeMessages,
   updateUserAccountSettings,
 } from '../lib/marketplaceService';
+import {
+  submitDispute,
+  subscribeUserDisputes,
+} from '../lib/controlCentreService';
 import { parseSkillsInput, SCHEMA_LIMITS } from '../lib/validation';
 import type {
   AppNotification,
   ChatMessage,
   Conversation,
+  DisputeRecord,
   FinancialPlatformConfig,
   LedgerTransaction,
   PayoutAccount,
@@ -344,22 +356,77 @@ function NotificationsView({
   onNavigate: (route: WorkspaceRoute) => void;
 }) {
   const [filterUnread, setFilterUnread] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<
+    'all' | 'tasks_bids' | 'payments' | 'security_policy'
+  >('all');
+  const [dismissingId, setDismissingId] = useState<string | null>(null);
+  const [notifError, setNotifError] = useState<string | null>(null);
+
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const visible = filterUnread ? notifications.filter((n) => !n.read) : notifications;
+
+  const matchesCategory = (type: AppNotification['type']) => {
+    if (categoryFilter === 'all') return true;
+    if (categoryFilter === 'tasks_bids') {
+      return [
+        'bid_received',
+        'bid_accepted',
+        'bid_rejected',
+        'assignment_submitted',
+        'revision_requested',
+        'work_approved',
+        'auto_approval',
+      ].includes(type);
+    }
+    if (categoryFilter === 'payments') {
+      return ['payment_update', 'withdrawal_update'].includes(type);
+    }
+    return ['security_alert', 'policy_update', 'account_status', 'announcement'].includes(type);
+  };
+
+  const visible = notifications.filter(
+    (n) => (!filterUnread || !n.read) && matchesCategory(n.type)
+  );
 
   const handleOpen = async (n: AppNotification) => {
+    setNotifError(null);
     if (!n.read) {
-      await markNotificationRead(n.id);
+      try {
+        await markNotificationRead(n.id);
+      } catch (err) {
+        setNotifError(err instanceof Error ? err.message : 'Unable to mark notification read.');
+      }
     }
     if (n.linkRoute) {
       onNavigate(n.linkRoute as WorkspaceRoute);
     }
   };
 
+  const handleDismiss = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    setDismissingId(id);
+    setNotifError(null);
+    try {
+      await dismissNotification(id);
+    } catch (err) {
+      setNotifError(err instanceof Error ? err.message : 'Unable to dismiss notification.');
+    } finally {
+      setDismissingId(null);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    setNotifError(null);
+    try {
+      await markAllNotificationsRead(notifications);
+    } catch (err) {
+      setNotifError(err instanceof Error ? err.message : 'Unable to mark notifications read.');
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setFilterUnread(false)}
@@ -378,12 +445,34 @@ function NotificationsView({
           >
             Unread ({unreadCount})
           </button>
+          <span className="hidden sm:inline-block w-px bg-[#dce5f0] mx-1" />
+          {(
+            [
+              { id: 'all', label: 'All Categories' },
+              { id: 'tasks_bids', label: 'Tasks & Bids' },
+              { id: 'payments', label: 'Finance & Payouts' },
+              { id: 'security_policy', label: 'Security & Policies' },
+            ] as const
+          ).map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setCategoryFilter(cat.id)}
+              className={`px-3 py-1.5 text-[12px] font-semibold rounded-[8px] cursor-pointer ${
+                categoryFilter === cat.id
+                  ? 'bg-[#e9f2ff] border border-[#1265c8]/30 text-[#1265c8]'
+                  : 'bg-white border border-[#dce5f0] text-[#5b6d85]'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
         </div>
 
         {unreadCount > 0 && (
           <button
             type="button"
-            onClick={() => markAllNotificationsRead(notifications)}
+            onClick={() => void handleMarkAllRead()}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 swas-btn-text bg-[#e9f2ff] text-[#1265c8] hover:text-[#0d4fa5] rounded-[8px] hover:bg-[#dcebff] cursor-pointer"
           >
             <CheckCheck className="w-3.5 h-3.5" />
@@ -391,6 +480,12 @@ function NotificationsView({
           </button>
         )}
       </div>
+
+      {notifError && (
+        <div className="p-3 rounded-[9px] bg-[#fff0f0] border border-[#f1c7c7] text-[13px] text-[#d34552]">
+          {notifError}
+        </div>
+      )}
 
       {visible.length === 0 ? (
         <div className="swas-card rounded-[13px] p-10 text-center">
@@ -403,27 +498,47 @@ function NotificationsView({
       ) : (
         <div className="space-y-2.5">
           {visible.map((n) => (
-            <button
+            <div
               key={n.id}
-              type="button"
-              onClick={() => handleOpen(n)}
-              className={`w-full text-left swas-card rounded-[12px] p-4 transition flex items-start justify-between gap-4 cursor-pointer ${
-                n.read ? 'opacity-85' : 'border-[#1265c8] bg-[#f7faff]'
+              className={`w-full swas-card rounded-[12px] p-4 transition flex items-start justify-between gap-4 ${
+                n.read ? 'opacity-90' : 'border-[#1265c8] bg-[#f7faff]'
               }`}
             >
-              <div>
-                <p className="text-[14px] font-semibold text-[#172b46]">{n.title}</p>
+              <button
+                type="button"
+                onClick={() => handleOpen(n)}
+                className="flex-1 text-left min-w-0 cursor-pointer"
+              >
+                <div className="flex items-center gap-2">
+                  <p className="text-[14px] font-semibold text-[#172b46]">{n.title}</p>
+                  {!n.read && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#e9f2ff] text-[10px] font-semibold text-[#1265c8] uppercase">
+                      New
+                    </span>
+                  )}
+                </div>
                 <p className="swas-body mt-1">{n.body}</p>
-              </div>
-              <div className="text-right shrink-0">
-                {!n.read && (
-                  <span className="block text-[11px] font-semibold text-[#1265c8]">New</span>
-                )}
+              </button>
+              <div className="flex flex-col items-end gap-2 shrink-0">
                 <span className="swas-meta tabular-nums">
-                  {n.createdAt?.toDate ? n.createdAt.toDate().toLocaleDateString('en-KE') : ''}
+                  {n.createdAt?.toDate
+                    ? n.createdAt.toDate().toLocaleString('en-KE', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })
+                    : ''}
                 </span>
+                <button
+                  type="button"
+                  disabled={dismissingId === n.id}
+                  onClick={(e) => void handleDismiss(e, n.id)}
+                  title="Dismiss notification"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-[#75869D] hover:text-[#D34552] hover:border-red-200 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" /> Dismiss
+                </button>
               </div>
-            </button>
+            </div>
           ))}
         </div>
       )}
@@ -445,6 +560,52 @@ function SupportView({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const [disputes, setDisputes] = useState<DisputeRecord[]>([]);
+  const [disputeCategory, setDisputeCategory] = useState<DisputeRecord['category']>('payment_dispute');
+  const [disputeSubject, setDisputeSubject] = useState('');
+  const [disputeDescription, setDisputeDescription] = useState('');
+  const [disputeTaskTitle, setDisputeTaskTitle] = useState('');
+  const [disputeAmountKes, setDisputeAmountKes] = useState('');
+  const [disputeBusy, setDisputeBusy] = useState(false);
+  const [disputeMsg, setDisputeMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    return subscribeUserDisputes(firebaseUser.uid, setDisputes);
+  }, [firebaseUser?.uid]);
+
+  const handleSubmitDispute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser) return;
+    setDisputeBusy(true);
+    setDisputeMsg(null);
+    try {
+      const res = await submitDispute(firebaseUser, {
+        category: disputeCategory,
+        subject: disputeSubject,
+        description: disputeDescription,
+        taskTitle: disputeTaskTitle.trim() || undefined,
+        amountKes: disputeAmountKes ? Number(disputeAmountKes) : undefined,
+      });
+      setDisputes((prev) => [res.dispute, ...prev]);
+      setDisputeSubject('');
+      setDisputeDescription('');
+      setDisputeTaskTitle('');
+      setDisputeAmountKes('');
+      setDisputeMsg({
+        ok: true,
+        text: 'Dispute logged and routed for operations review.',
+      });
+    } catch (err) {
+      setDisputeMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to submit dispute.',
+      });
+    } finally {
+      setDisputeBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -485,130 +646,257 @@ function SupportView({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <div className="lg:col-span-6 swas-card rounded-[13px] p-6 space-y-4">
-        <div className="flex items-center gap-2 text-[#1265c8]">
-          <HelpCircle className="w-5 h-5" />
-          <h3 className="swas-heading-section">Open a Support Ticket</h3>
-        </div>
-        <p className="swas-desc">
-          Include task IDs, assignment names, or KES ledger references. Official support address:{' '}
-          <a
-            href={`mailto:${OFFICIAL_EMAIL_IDENTITY.officialEmail}`}
-            className="text-[#1265c8] font-semibold hover:underline"
-          >
-            {OFFICIAL_EMAIL_IDENTITY.officialEmail}
-          </a>
-          .
-        </p>
-
-        {successMsg && (
-          <div className="p-3 rounded-[9px] bg-[#eaf8f2] border border-[#bce8d4] text-[13px] text-[#15966b]">
-            {successMsg}
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-6 swas-card rounded-[13px] p-6 space-y-4">
+          <div className="flex items-center gap-2 text-[#1265c8]">
+            <HelpCircle className="w-5 h-5" />
+            <h3 className="swas-heading-section">Open a Support Ticket</h3>
           </div>
-        )}
-        {errorMsg && (
-          <div className="p-3 rounded-[9px] bg-[#fff0f0] border border-[#f1c7c7] text-[13px] text-[#d34552]">
-            {errorMsg}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          <div>
-            <label className="block swas-label mb-1">Category</label>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value as SupportCategory)}
-              className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+          <p className="swas-desc">
+            Include task IDs, assignment names, or KES ledger references. Official support address:{' '}
+            <a
+              href={`mailto:${OFFICIAL_EMAIL_IDENTITY.officialEmail}`}
+              className="text-[#1265c8] font-semibold hover:underline"
             >
-              <option value="Tasks & Bids">Tasks & Bids</option>
-              <option value="Payments & Wallet">Payments & Wallet</option>
-              <option value="Account & Security">Account & Security</option>
-              <option value="General">General</option>
-            </select>
-          </div>
-          <div>
-            <label className="block swas-label mb-1">Subject</label>
-            <input
-              type="text"
-              required
-              minLength={3}
-              maxLength={120}
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="Brief summary of your inquiry"
-              className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
-            />
-          </div>
-          <div>
-            <label className="block swas-label mb-1">Message</label>
-            <textarea
-              required
-              minLength={10}
-              maxLength={1500}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder="Describe the issue clearly..."
-              className="w-full min-h-[110px] px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={busy}
-            className="px-4 py-2 swas-btn-text swas-btn-primary rounded-[9px] disabled:opacity-60 cursor-pointer"
-          >
-            {busy ? 'Sending...' : 'Submit Ticket'}
-          </button>
-        </form>
+              {OFFICIAL_EMAIL_IDENTITY.officialEmail}
+            </a>
+            .
+          </p>
 
-        <div className="pt-3 border-t border-[#e1e8f2] text-[12px] text-[#5b6d85] space-x-2">
-          <span>Helpful guides:</span>
-          <button
-            type="button"
-            onClick={() => onOpenPublicPolicy('appeals')}
-            className="text-[#1265c8] font-semibold hover:underline cursor-pointer"
-          >
-            Appeals Policy
-          </button>
-          <span>·</span>
-          <button
-            type="button"
-            onClick={() => onOpenPublicPolicy('complaint-resolution')}
-            className="text-[#1265c8] font-semibold hover:underline cursor-pointer"
-          >
-            Complaint Resolution
-          </button>
-          <span>·</span>
-          <button
-            type="button"
-            onClick={() => onOpenPublicPolicy('support-helpdesk')}
-            className="text-[#1265c8] font-semibold hover:underline cursor-pointer"
-          >
-            Helpdesk Rules
-          </button>
+          {successMsg && (
+            <div className="p-3 rounded-[9px] bg-[#eaf8f2] border border-[#bce8d4] text-[13px] text-[#15966b]">
+              {successMsg}
+            </div>
+          )}
+          {errorMsg && (
+            <div className="p-3 rounded-[9px] bg-[#fff0f0] border border-[#f1c7c7] text-[13px] text-[#d34552]">
+              {errorMsg}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-3.5">
+            <div>
+              <label className="block swas-label mb-1">Category</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as SupportCategory)}
+                className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+              >
+                <option value="Tasks & Bids">Tasks & Bids</option>
+                <option value="Payments & Wallet">Payments & Wallet</option>
+                <option value="Account & Security">Account & Security</option>
+                <option value="General">General</option>
+              </select>
+            </div>
+            <div>
+              <label className="block swas-label mb-1">Subject</label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                maxLength={120}
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="Brief summary of your inquiry"
+                className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+              />
+            </div>
+            <div>
+              <label className="block swas-label mb-1">Message</label>
+              <textarea
+                required
+                minLength={10}
+                maxLength={1500}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder="Describe the issue clearly..."
+                className="w-full min-h-[110px] px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-4 py-2 swas-btn-text swas-btn-primary rounded-[9px] disabled:opacity-60 cursor-pointer"
+            >
+              {busy ? 'Sending...' : 'Submit Ticket'}
+            </button>
+          </form>
+
+          <div className="pt-3 border-t border-[#e1e8f2] text-[12px] text-[#5b6d85] space-x-2">
+            <span>Helpful guides:</span>
+            <button
+              type="button"
+              onClick={() => onOpenPublicPolicy('appeals')}
+              className="text-[#1265c8] font-semibold hover:underline cursor-pointer"
+            >
+              Appeals Policy
+            </button>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => onOpenPublicPolicy('complaint-resolution')}
+              className="text-[#1265c8] font-semibold hover:underline cursor-pointer"
+            >
+              Complaint Resolution
+            </button>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => onOpenPublicPolicy('support-helpdesk')}
+              className="text-[#1265c8] font-semibold hover:underline cursor-pointer"
+            >
+              Helpdesk Rules
+            </button>
+          </div>
+        </div>
+
+        <div className="lg:col-span-6 swas-card rounded-[13px] p-6 space-y-4">
+          <h3 className="swas-heading-section">Your Support Tickets</h3>
+          {supportTickets.length === 0 ? (
+            <p className="swas-body text-[#75869d]">No support tickets created yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {supportTickets.map((tkt) => (
+                <div key={tkt.id} className="p-4 rounded-[10px] bg-[#f9fbfe] border border-[#e1e8f2] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-[#1265c8]">{tkt.category}</span>
+                    <span className="text-[12px] font-semibold capitalize text-[#15966b]">
+                      {tkt.status}
+                    </span>
+                  </div>
+                  <p className="text-[14px] font-semibold text-[#172b46]">{tkt.subject}</p>
+                  <p className="swas-body">{tkt.message}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="lg:col-span-6 swas-card rounded-[13px] p-6 space-y-4">
-        <h3 className="swas-heading-section">Your Support Tickets</h3>
-        {supportTickets.length === 0 ? (
-          <p className="swas-body text-[#75869d]">No support tickets created yet.</p>
-        ) : (
-          <div className="space-y-3">
-            {supportTickets.map((tkt) => (
-              <div key={tkt.id} className="p-4 rounded-[10px] bg-[#f9fbfe] border border-[#e1e8f2] space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-[#1265c8]">{tkt.category}</span>
-                  <span className="text-[12px] font-semibold capitalize text-[#15966b]">
-                    {tkt.status}
-                  </span>
-                </div>
-                <p className="text-[14px] font-semibold text-[#172b46]">{tkt.subject}</p>
-                <p className="swas-body">{tkt.message}</p>
+      {/* Formal Task & Payment Disputes */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-6 swas-card rounded-[13px] p-6 space-y-4">
+          <h3 className="swas-heading-section">File a Formal Dispute</h3>
+          <p className="swas-desc">
+            Escalate payment, quality, deadline, or account disputes for structured case resolution.
+          </p>
+          {disputeMsg && (
+            <div
+              className={`p-3 rounded-[9px] border text-[13px] ${
+                disputeMsg.ok
+                  ? 'bg-[#eaf8f2] border-[#bce8d4] text-[#15966b]'
+                  : 'bg-[#fff0f0] border-[#f1c7c7] text-[#d34552]'
+              }`}
+            >
+              {disputeMsg.text}
+            </div>
+          )}
+          <form onSubmit={handleSubmitDispute} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block swas-label mb-1">Dispute Category</label>
+                <select
+                  value={disputeCategory}
+                  onChange={(e) => setDisputeCategory(e.target.value as DisputeRecord['category'])}
+                  className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+                >
+                  <option value="payment_dispute">Payment Dispute</option>
+                  <option value="quality_dispute">Quality / Deliverable Dispute</option>
+                  <option value="deadline_dispute">Deadline / Scope Dispute</option>
+                  <option value="account_complaint">Account Complaint</option>
+                  <option value="other">Other</option>
+                </select>
               </div>
-            ))}
-          </div>
-        )}
+              <div>
+                <label className="block swas-label mb-1">Amount in Dispute (KES, optional)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={disputeAmountKes}
+                  onChange={(e) => setDisputeAmountKes(e.target.value)}
+                  placeholder="0"
+                  className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] tabular-nums"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block swas-label mb-1">Related Task Title (optional)</label>
+              <input
+                type="text"
+                maxLength={140}
+                value={disputeTaskTitle}
+                onChange={(e) => setDisputeTaskTitle(e.target.value)}
+                placeholder="e.g., Retail Pricing Data Verification"
+                className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+              />
+            </div>
+            <div>
+              <label className="block swas-label mb-1">Dispute Subject</label>
+              <input
+                type="text"
+                required
+                minLength={4}
+                maxLength={140}
+                value={disputeSubject}
+                onChange={(e) => setDisputeSubject(e.target.value)}
+                placeholder="Concise summary of the dispute"
+                className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+              />
+            </div>
+            <div>
+              <label className="block swas-label mb-1">Detailed Evidence & Timeline</label>
+              <textarea
+                required
+                minLength={15}
+                maxLength={2500}
+                value={disputeDescription}
+                onChange={(e) => setDisputeDescription(e.target.value)}
+                placeholder="Explain what occurred, relevant timestamps, and desired resolution..."
+                className="w-full min-h-[100px] px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={disputeBusy}
+              className="px-4 py-2 swas-btn-text bg-[#102b50] text-white rounded-[9px] hover:bg-[#1265c8] disabled:opacity-60 cursor-pointer"
+            >
+              {disputeBusy ? 'Submitting...' : 'Submit Dispute Case'}
+            </button>
+          </form>
+        </div>
+
+        <div className="lg:col-span-6 swas-card rounded-[13px] p-6 space-y-4">
+          <h3 className="swas-heading-section">Your Dispute Cases</h3>
+          {disputes.length === 0 ? (
+            <p className="swas-body text-[#75869d]">No dispute cases submitted.</p>
+          ) : (
+            <div className="space-y-3">
+              {disputes.map((d) => (
+                <div key={d.id} className="p-4 rounded-[10px] bg-[#f9fbfe] border border-[#e1e8f2] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-[#1265c8] capitalize">
+                      {d.category.replace(/_/g, ' ')}
+                    </span>
+                    <span className="text-[12px] font-semibold uppercase text-[#102b50]">
+                      {d.status.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                  <p className="text-[14px] font-semibold text-[#172b46]">{d.subject}</p>
+                  {d.taskTitle && (
+                    <p className="text-[12px] text-[#5b6d85]">Task: {d.taskTitle}</p>
+                  )}
+                  <p className="swas-body">{d.description}</p>
+                  {d.resolutionNote && (
+                    <div className="mt-2 p-2.5 rounded-[8px] bg-[#eaf8f2] border border-[#bce8d4] text-[12px] text-[#15966b]">
+                      <strong>Resolution Note:</strong> {d.resolutionNote}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -630,6 +918,9 @@ function AccountPages({
     userPrivate,
     changeAccountPassword,
     linkGoogleToCurrentUser,
+    sendPhoneLinkOtp,
+    confirmPhoneLinkOtp,
+    resetPhoneAuthChallenge,
     resendVerificationEmail,
     refreshVerificationState,
   } = useAuth();
@@ -654,17 +945,81 @@ function AccountPages({
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [pwBusy, setPwBusy] = useState(false);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [pwErr, setPwErr] = useState<string | null>(null);
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkMsg, setLinkMsg] = useState<string | null>(null);
   const [linkErr, setLinkErr] = useState<string | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyPhoneInput, setVerifyPhoneInput] = useState(userPrivate?.phone || '');
+  const [phoneOtpSent, setPhoneOtpSent] = useState(false);
+  const [phoneOtpCode, setPhoneOtpCode] = useState('');
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [phoneMsg, setPhoneMsg] = useState<string | null>(null);
+  const [phoneErr, setPhoneErr] = useState<string | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleUploadAvatar = async (file: File | undefined) => {
+    if (!file || !firebaseUser) return;
+    setPhotoUploading(true);
+    setSettingsErr(null);
+    setSettingsMsg(null);
+    try {
+      const asset = await uploadAndRegisterFile({
+        user: firebaseUser,
+        file,
+        category: 'avatar',
+        relatedEntityType: 'user',
+        relatedEntityId: firebaseUser.uid,
+        visibility: 'public',
+      });
+      setPhotoUrl(asset.downloadUrl);
+      setSettingsMsg('Profile photo uploaded to Firebase Storage. Click Save Settings to apply.');
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Unable to upload profile photo.');
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setVerifyBusy(true);
+    setLinkMsg(null);
+    setLinkErr(null);
+    try {
+      await resendVerificationEmail();
+      setLinkMsg('Verification email sent. Check your inbox and click the link.');
+    } catch (err) {
+      setLinkErr(err instanceof Error ? err.message : 'Unable to send verification email.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    setVerifyBusy(true);
+    setLinkMsg(null);
+    setLinkErr(null);
+    try {
+      const ok = await refreshVerificationState();
+      setLinkMsg(ok ? 'Email verified successfully.' : 'Email is still pending verification.');
+    } catch (err) {
+      setLinkErr(err instanceof Error ? err.message : 'Unable to refresh verification state.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (userPrivate) {
       setDisplayName(userPrivate.displayName || '');
       setPhone(userPrivate.phone || '');
+      setVerifyPhoneInput((prev) => prev || userPrivate.phone || '');
       setPhotoUrl(userPrivate.photoUrl || '');
       setBio(userPrivate.bio || '');
       setSkillsRaw((userPrivate.skills || []).join(', '));
@@ -747,6 +1102,39 @@ function AccountPages({
       setPwErr(err instanceof Error ? err.message : 'Unable to change password.');
     } finally {
       setPwBusy(false);
+    }
+  };
+
+  const handleSendPhoneOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPhoneMsg(null);
+    setPhoneErr(null);
+    setPhoneBusy(true);
+    try {
+      await sendPhoneLinkOtp(verifyPhoneInput, 'swas-security-recaptcha');
+      setPhoneOtpSent(true);
+      setPhoneMsg('SMS verification code sent. Enter the 6-digit code below.');
+    } catch (err) {
+      setPhoneErr(err instanceof Error ? err.message : 'Unable to send SMS verification code.');
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
+  const handleConfirmPhoneOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPhoneMsg(null);
+    setPhoneErr(null);
+    setPhoneBusy(true);
+    try {
+      const verifiedNumber = await confirmPhoneLinkOtp(phoneOtpCode);
+      setPhoneOtpSent(false);
+      setPhoneOtpCode('');
+      setPhoneMsg(`Verified phone number (${verifiedNumber || verifyPhoneInput}) successfully.`);
+    } catch (err) {
+      setPhoneErr(err instanceof Error ? err.message : 'Unable to verify SMS code.');
+    } finally {
+      setPhoneBusy(false);
     }
   };
 
@@ -886,7 +1274,27 @@ function AccountPages({
               />
             </div>
             <div className="md:col-span-2">
-              <label className="block swas-label mb-1">Profile Photo URL (Optional)</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block swas-label">Profile Photo URL (Optional)</label>
+                <div>
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handleUploadAvatar(e.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    disabled={photoUploading}
+                    onClick={() => avatarInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-[#e9f2ff] text-[#1265c8] hover:bg-[#dcebff] text-[12px] font-semibold disabled:opacity-60 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {photoUploading ? 'Uploading...' : 'Upload Photo'}
+                  </button>
+                </div>
+              </div>
               <input
                 type="url"
                 maxLength={500}
@@ -1084,15 +1492,17 @@ function AccountPages({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => resendVerificationEmail()}
-              className="px-3.5 py-2 swas-btn-text swas-btn-primary rounded-[8px] cursor-pointer"
+              disabled={verifyBusy}
+              onClick={() => void handleResendVerification()}
+              className="px-3.5 py-2 swas-btn-text swas-btn-primary rounded-[8px] disabled:opacity-60 cursor-pointer"
             >
-              Resend Verification Email
+              {verifyBusy ? 'Working...' : 'Resend Verification Email'}
             </button>
             <button
               type="button"
-              onClick={() => refreshVerificationState()}
-              className="px-3.5 py-2 swas-btn-text bg-[#e9f2ff] text-[#1265c8] rounded-[8px] cursor-pointer"
+              disabled={verifyBusy}
+              onClick={() => void handleRefreshVerification()}
+              className="px-3.5 py-2 swas-btn-text bg-[#e9f2ff] text-[#1265c8] rounded-[8px] disabled:opacity-60 cursor-pointer"
             >
               Refresh Status
             </button>
@@ -1125,36 +1535,66 @@ function AccountPages({
 
             <div>
               <label className="block swas-label mb-1">Current Password</label>
-              <input
-                type="password"
-                required
-                value={currentPw}
-                onChange={(e) => setCurrentPw(e.target.value)}
-                className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
-              />
+              <div className="relative">
+                <input
+                  type={showCurrentPw ? 'text' : 'password'}
+                  required
+                  value={currentPw}
+                  onChange={(e) => setCurrentPw(e.target.value)}
+                  className="w-full px-3 py-2 pr-10 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPw((prev) => !prev)}
+                  aria-label={showCurrentPw ? 'Hide current password' : 'Show current password'}
+                  className="absolute inset-y-0 right-0 px-3 flex items-center text-[#5b6d85] hover:text-[#172b46] cursor-pointer"
+                >
+                  {showCurrentPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <label className="block swas-label mb-1">New Password (min 8 chars)</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={newPw}
-                  onChange={(e) => setNewPw(e.target.value)}
-                  className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
-                />
+                <div className="relative">
+                  <input
+                    type={showNewPw ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                    className="w-full px-3 py-2 pr-10 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPw((prev) => !prev)}
+                    aria-label={showNewPw ? 'Hide new password' : 'Show new password'}
+                    className="absolute inset-y-0 right-0 px-3 flex items-center text-[#5b6d85] hover:text-[#172b46] cursor-pointer"
+                  >
+                    {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="block swas-label mb-1">Confirm New Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={confirmPw}
-                  onChange={(e) => setConfirmPw(e.target.value)}
-                  className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
-                />
+                <div className="relative">
+                  <input
+                    type={showConfirmPw ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={confirmPw}
+                    onChange={(e) => setConfirmPw(e.target.value)}
+                    className="w-full px-3 py-2 pr-10 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPw((prev) => !prev)}
+                    aria-label={showConfirmPw ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute inset-y-0 right-0 px-3 flex items-center text-[#5b6d85] hover:text-[#172b46] cursor-pointer"
+                  >
+                    {showConfirmPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
             </div>
             <button
@@ -1163,6 +1603,95 @@ function AccountPages({
               className="px-4 py-2 swas-btn-text swas-btn-primary rounded-[9px] disabled:opacity-60 cursor-pointer"
             >
               {pwBusy ? 'Updating...' : 'Update Password'}
+            </button>
+          </form>
+        )}
+      </div>
+
+      <div className="swas-card rounded-[14px] p-6 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[#1265c8]">
+            <Smartphone className="w-5 h-5" />
+            <h3 className="swas-heading-section">Phone Number SMS Verification</h3>
+          </div>
+          <span
+            className={`text-[12px] font-semibold ${
+              userPrivate.phoneVerified || Boolean(firebaseUser.phoneNumber)
+                ? 'text-[#15966b]'
+                : 'text-[#b7791f]'
+            }`}
+          >
+            {userPrivate.phoneVerified || firebaseUser.phoneNumber
+              ? `Verified (${firebaseUser.phoneNumber || userPrivate.phone})`
+              : 'Not Verified'}
+          </span>
+        </div>
+
+        <p className="swas-desc">
+          Verify your phone number via Firebase SMS OTP to enable phone sign-in and strengthen payout security.
+        </p>
+
+        <div id="swas-security-recaptcha" />
+
+        {phoneMsg && (
+          <div className="p-3 rounded-[9px] bg-[#eaf8f2] border border-[#bce8d4] text-[13px] text-[#15966b]">
+            {phoneMsg}
+          </div>
+        )}
+        {phoneErr && (
+          <div className="p-3 rounded-[9px] bg-[#fff0f0] border border-[#f1c7c7] text-[13px] text-[#d34552]">
+            {phoneErr}
+          </div>
+        )}
+
+        {!phoneOtpSent ? (
+          <form onSubmit={handleSendPhoneOtp} className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="tel"
+              required
+              value={verifyPhoneInput}
+              onChange={(e) => setVerifyPhoneInput(e.target.value)}
+              placeholder="+254712345678"
+              className="flex-1 px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+            />
+            <button
+              type="submit"
+              disabled={phoneBusy}
+              className="px-4 py-2 swas-btn-text swas-btn-primary rounded-[9px] disabled:opacity-60 cursor-pointer"
+            >
+              {phoneBusy ? 'Sending SMS...' : 'Send Verification SMS'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleConfirmPhoneOtp} className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              inputMode="numeric"
+              required
+              minLength={4}
+              maxLength={8}
+              value={phoneOtpCode}
+              onChange={(e) => setPhoneOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
+              placeholder="Enter 6-digit SMS code"
+              className="flex-1 px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] font-mono tracking-widest"
+            />
+            <button
+              type="submit"
+              disabled={phoneBusy}
+              className="px-4 py-2 swas-btn-text swas-btn-primary rounded-[9px] disabled:opacity-60 cursor-pointer"
+            >
+              {phoneBusy ? 'Verifying...' : 'Confirm SMS Code'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                resetPhoneAuthChallenge();
+                setPhoneOtpSent(false);
+                setPhoneOtpCode('');
+              }}
+              className="px-3 py-2 bg-white border border-[#dce5f0] text-[#42556f] swas-btn-text rounded-[9px] cursor-pointer"
+            >
+              Cancel
             </button>
           </form>
         )}

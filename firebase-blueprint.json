@@ -884,9 +884,9 @@
       "type": "object",
       "properties": {
         "platformName": { "type": "string", "enum": ["SWAS TASKS"] },
-        "senderEmail": { "type": "string", "enum": ["swastaskorg@gmail.com"] },
-        "senderName": { "type": "string", "enum": ["SWAS TASKS"] },
-        "replyToEmail": { "type": "string", "enum": ["swastaskorg@gmail.com"] },
+        "senderEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "replyToEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
         "spfStatusLabel": { "type": "string", "maxLength": 120 },
         "dkimStatusLabel": { "type": "string", "maxLength": 120 },
         "dmarcStatusLabel": { "type": "string", "maxLength": 120 },
@@ -918,11 +918,18 @@
         "surface": { "type": "string", "enum": ["website", "control_centre"] },
         "category": { "type": "string", "minLength": 2, "maxLength": 64 },
         "recipientEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
-        "senderEmail": { "type": "string", "enum": ["swastaskorg@gmail.com"] },
-        "senderName": { "type": "string", "enum": ["SWAS TASKS"] },
-        "replyToEmail": { "type": "string", "enum": ["swastaskorg@gmail.com"] },
+        "senderEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "replyToEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
         "subject": { "type": "string", "minLength": 2, "maxLength": 200 },
-        "status": { "type": "string", "enum": ["sent", "failed", "not_configured"] },
+        "status": {
+          "type": "string",
+          "enum": ["QUEUED", "SENDING", "SENT_TO_PROVIDER", "DELIVERED", "FAILED", "RETRYING", "sent", "failed", "not_configured"]
+        },
+        "notificationId": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "templateId": { "type": "string", "maxLength": 80 },
+        "retryCount": { "type": "number" },
         "providerMessageId": { "type": "string", "maxLength": 200 },
         "errorMessage": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -1169,6 +1176,250 @@
         "entityId": { "type": "string" }
       },
       "required": ["actorId", "action", "entityType", "entityId"]
+    },
+    "PlatformGlobalSettings": {
+      "title": "PlatformGlobalSettings",
+      "description": "Live public website branding, maintenance mode, commission, and registration controls.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "siteName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "backgroundUrl": { "type": "string", "maxLength": 500 },
+        "officialEmail": { "type": "string", "maxLength": 120 },
+        "supportPhone": { "type": "string", "maxLength": 40 },
+        "themeSettings": { "type": "object" },
+        "maintenanceMode": { "type": "object" },
+        "financeSettings": { "type": "object" },
+        "registrationSettings": { "type": "object" },
+        "updatedBy": { "type": "string" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "siteName", "officialEmail", "maintenanceMode", "financeSettings", "registrationSettings", "updatedBy", "updatedAtMs"]
+    },
+    "StaffInvitation": {
+      "title": "StaffInvitation",
+      "description": "Super Admin staff onboarding invitation with SHA-256 hashed token, workplace link, and department scoping.",
+      "type": "object",
+      "properties": {
+        "tokenHash": { "type": "string" },
+        "staffEmail": { "type": "string", "format": "email" },
+        "staffName": { "type": "string" },
+        "department": { "type": "string" },
+        "additionalDepartments": { "type": "array" },
+        "roleTitle": { "type": "string" },
+        "permissions": { "type": "array" },
+        "workplaceId": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "INVITED",
+            "REGISTRATION_PENDING",
+            "ACCOUNT_PENDING_VERIFICATION",
+            "WORKPLACE_PENDING_ACTIVATION",
+            "ACTIVE",
+            "PENDING",
+            "CLAIMED_PENDING_APPROVAL",
+            "ACTIVATED",
+            "EXPIRED",
+            "REVOKED"
+          ]
+        },
+        "invitedBy": { "type": "string" },
+        "expiresAtMs": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["tokenHash", "staffEmail", "staffName", "department", "roleTitle", "permissions", "status", "invitedBy", "expiresAtMs"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Authenticated staff record isolating access to assigned department workplace and permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "displayName": { "type": "string" },
+        "department": { "type": "string" },
+        "additionalDepartments": { "type": "array" },
+        "roleTitle": { "type": "string" },
+        "permissions": { "type": "array" },
+        "workplaceId": { "type": "string" },
+        "status": { "type": "string", "enum": ["INVITED", "PENDING_VERIFICATION", "ACTIVE", "SUSPENDED", "REVOKED"] },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["uid", "email", "displayName", "department", "roleTitle", "permissions", "status", "createdAtMs", "updatedAtMs"]
+    },
+    "StaffWorkplace": {
+      "title": "StaffWorkplace",
+      "description": "Immediately provisioned department workplace attached to a staff invitation and claimed by verified staff UID.",
+      "type": "object",
+      "properties": {
+        "workplaceId": { "type": "string" },
+        "invitationId": { "type": "string" },
+        "staffEmail": { "type": "string", "format": "email" },
+        "staffName": { "type": "string" },
+        "linkedUid": { "type": "string" },
+        "occupied": { "type": "boolean" },
+        "department": { "type": "string" },
+        "additionalDepartments": { "type": "array" },
+        "roleTitle": { "type": "string" },
+        "assignedRole": { "type": "string" },
+        "permissions": { "type": "array" },
+        "enabledModules": { "type": "array" },
+        "status": {
+          "type": "string",
+          "enum": ["INVITED", "WORKPLACE_PENDING_ACTIVATION", "ACTIVE", "SUSPENDED", "REVOKED", "EXPIRED"]
+        },
+        "createdBy": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["workplaceId", "invitationId", "staffEmail", "staffName", "department", "roleTitle", "permissions", "status", "createdBy", "createdAtMs", "updatedAtMs"]
+    },
+    "StaffLoginHistory": {
+      "title": "StaffLoginHistory",
+      "description": "Audit record of administrative and staff workplace logins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "department": { "type": "string" },
+        "portal": { "type": "string", "enum": ["control_centre", "department_workplace"] },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["uid", "email", "department", "portal", "createdAtMs"]
+    },
+    "ConnectedApp": {
+      "title": "ConnectedApp",
+      "description": "Connected application integration managed under API Management.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "appUrl": { "type": "string" },
+        "environment": { "type": "string", "enum": ["production", "staging", "partner"] },
+        "status": { "type": "string", "enum": ["active", "paused", "revoked"] },
+        "scopes": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["name", "appUrl", "environment", "status", "scopes", "createdBy", "createdAtMs", "updatedAtMs"]
+    },
+    "ApiKey": {
+      "title": "ApiKey",
+      "description": "Scoped API key record storing SHA-256 hash and non-secret prefix.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "keyPrefix": { "type": "string" },
+        "keyHash": { "type": "string" },
+        "scopes": { "type": "array" },
+        "rateLimitPerMinute": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "rotated", "revoked"] },
+        "createdBy": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["name", "keyPrefix", "keyHash", "scopes", "rateLimitPerMinute", "status", "createdBy", "createdAtMs", "updatedAtMs"]
+    },
+    "WebhookEndpoint": {
+      "title": "WebhookEndpoint",
+      "description": "Configured outbound webhook endpoint with hashed signing secret.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "targetUrl": { "type": "string" },
+        "events": { "type": "array" },
+        "enabled": { "type": "boolean" },
+        "signingSecretPrefix": { "type": "string" },
+        "signingSecretHash": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["name", "targetUrl", "events", "enabled", "signingSecretPrefix", "signingSecretHash", "createdBy", "createdAtMs", "updatedAtMs"]
+    },
+    "ApiRequestLog": {
+      "title": "ApiRequestLog",
+      "description": "API request telemetry entry.",
+      "type": "object",
+      "properties": {
+        "method": { "type": "string" },
+        "path": { "type": "string" },
+        "statusCode": { "type": "number" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["method", "path", "statusCode", "createdAtMs"]
+    },
+    "WebhookLog": {
+      "title": "WebhookLog",
+      "description": "Outbound webhook delivery log.",
+      "type": "object",
+      "properties": {
+        "webhookId": { "type": "string" },
+        "webhookName": { "type": "string" },
+        "eventType": { "type": "string" },
+        "status": { "type": "string", "enum": ["delivered", "failed", "pending"] },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["webhookId", "webhookName", "eventType", "status", "createdAtMs"]
+    },
+    "Dispute": {
+      "title": "Dispute",
+      "description": "Client/worker dispute or escalation managed by Control Centre and Workforce Operations staff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "raisedByUid": { "type": "string" },
+        "raisedByName": { "type": "string" },
+        "raisedByRole": { "type": "string", "enum": ["worker", "client"] },
+        "category": { "type": "string", "enum": ["payment_dispute", "quality_dispute", "deadline_dispute", "account_complaint", "other"] },
+        "subject": { "type": "string", "minLength": 4, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 15, "maxLength": 2500 },
+        "status": { "type": "string", "enum": ["open", "under_review", "resolved", "escalated", "closed"] },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["raisedByUid", "raisedByName", "raisedByRole", "category", "subject", "description", "status", "createdAtMs", "updatedAtMs"]
+    },
+    "FileAsset": {
+      "title": "FileAsset",
+      "description": "Metadata registry entry pointing to a persistent object stored in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "number" },
+        "storagePath": { "type": "string" },
+        "bucketName": { "type": "string" },
+        "downloadUrl": { "type": "string" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "branding_logo",
+            "branding_background",
+            "avatar",
+            "staff_document",
+            "task_attachment",
+            "submission_deliverable",
+            "finance_receipt",
+            "dispute_evidence",
+            "report"
+          ]
+        },
+        "visibility": { "type": "string", "enum": ["private", "workspace", "public"] },
+        "uploadedBy": { "type": "string" },
+        "uploadedByEmail": { "type": "string" },
+        "relatedEntityType": { "type": "string" },
+        "relatedEntityId": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "fileName", "mimeType", "sizeBytes", "storagePath", "downloadUrl", "category", "visibility", "uploadedBy", "createdAtMs", "updatedAtMs"]
     }
   },
   "firestore": {
@@ -1339,6 +1590,54 @@
     "/securityEvents/{eventId}": {
       "schema": { "$ref": "#/entities/OperationalAuditLog" },
       "description": "Authentication and account lifecycle security events."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformGlobalSettings" },
+      "description": "Global platform configuration governing public branding, maintenance mode, and commissions."
+    },
+    "/staffInvitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/StaffInvitation" },
+      "description": "Shareable staff onboarding invitations with hashed tokens."
+    },
+    "/staffMembers/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Department-isolated staff access records."
+    },
+    "/staffWorkplaces/{workplaceId}": {
+      "schema": { "$ref": "#/entities/StaffWorkplace" },
+      "description": "Provisioned staff department workplaces linked to invitations and staff UIDs."
+    },
+    "/staffLoginHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/StaffLoginHistory" },
+      "description": "Admin and staff portal login history records."
+    },
+    "/connectedApps/{appId}": {
+      "schema": { "$ref": "#/entities/ConnectedApp" },
+      "description": "Connected application registry."
+    },
+    "/apiKeys/{keyId}": {
+      "schema": { "$ref": "#/entities/ApiKey" },
+      "description": "Scoped API key metadata and SHA-256 hashes."
+    },
+    "/webhookEndpoints/{webhookId}": {
+      "schema": { "$ref": "#/entities/WebhookEndpoint" },
+      "description": "Webhook endpoints and hashed signing secrets."
+    },
+    "/apiRequestLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ApiRequestLog" },
+      "description": "API request telemetry logs."
+    },
+    "/webhookLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WebhookLog" },
+      "description": "Webhook delivery audit logs."
+    },
+    "/disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/Dispute" },
+      "description": "Client and worker disputes & escalations."
+    },
+    "/fileAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/FileAsset" },
+      "description": "Firebase Storage file metadata registry for branding, avatars, task attachments, submissions, finance receipts, disputes, and reports."
     }
   }
 }

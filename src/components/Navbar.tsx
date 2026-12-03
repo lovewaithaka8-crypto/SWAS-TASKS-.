@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import type { AppRoute, PublicRoute } from '../types/marketplace';
+import type { AppRoute, PlatformGlobalSettings, PublicRoute } from '../types/marketplace';
 
 interface NavbarProps {
   currentRoute: AppRoute;
   onNavigate: (route: AppRoute) => void;
+  platformSettings?: PlatformGlobalSettings;
 }
 
 const NAV_ITEMS: { route: PublicRoute; label: string }[] = [
@@ -17,9 +18,14 @@ const NAV_ITEMS: { route: PublicRoute; label: string }[] = [
   { route: 'contact', label: 'Contact' },
 ];
 
-export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
+export function Navbar({ currentRoute, onNavigate, platformSettings }: NavbarProps) {
   const { firebaseUser } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const siteName = (platformSettings?.siteName || 'SWAS TASKS').trim() || 'SWAS TASKS';
+  const nameParts = siteName.split(' ');
+  const firstPart = nameParts[0] || 'SWAS';
+  const restPart = nameParts.slice(1).join(' ');
 
   const handleSelect = (route: AppRoute) => {
     setMobileOpen(false);
@@ -33,9 +39,24 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
         <button
           type="button"
           onClick={() => handleSelect('home')}
-          className="font-display text-[20px] font-bold tracking-tight text-[#172b46] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1265c8]"
+          className="inline-flex items-center gap-2 font-display text-[20px] font-bold tracking-tight text-[#172b46] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1265c8]"
         >
-          SWAS <span className="text-[#1265c8]">TASKS</span>
+          {platformSettings?.logoUrl && (
+            <img
+              src={platformSettings.logoUrl}
+              alt={siteName}
+              className="w-7 h-7 rounded-[6px] object-contain"
+            />
+          )}
+          <span>
+            {firstPart}
+            {restPart ? (
+              <>
+                {' '}
+                <span className="text-[#1265c8]">{restPart}</span>
+              </>
+            ) : null}
+          </span>
         </button>
 
         {/* Zone 2: Concise single-line nav links (14px medium) */}

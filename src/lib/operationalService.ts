@@ -9,7 +9,9 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User } from 'firebase/auth';
-import { db, storage } from './firebase';
+import { auth, db, storage } from './firebase';
+import { extractApiErrorMessage, parseJsonApiResponse } from './apiClient';
+import { uploadAndRegisterFile } from './storageService';
 import { normalizeUsername, validateSubmissionFile } from './validation';
 import type {
   AccountApplicationRecord,
@@ -37,33 +39,20 @@ async function authedJsonFetch<T>(
   const res = await fetch(url, {
     method: options.method || 'GET',
     headers: {
+      Accept: 'application/json',
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   });
-  const text = await res.text();
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    parsed = { error: text || `Request failed (${res.status})` };
-  }
-  if (!res.ok) {
-    throw new Error(String(parsed.error || `Request failed with HTTP ${res.status}`));
-  }
-  return parsed as T;
+  return parseJsonApiResponse<T>(res, url);
 }
 
 export async function checkUsernameAvailability(usernameRaw: string): Promise<boolean> {
   const clean = normalizeUsername(usernameRaw);
   if (!/^[a-z0-9_]{3,30}$/.test(clean)) return false;
-  try {
-    const snap = await getDoc(doc(db, 'usernames', clean));
-    return !snap.exists();
-  } catch {
-    return true;
-  }
+  const snap = await getDoc(doc(db, 'usernames', clean));
+  return !snap.exists();
 }
 
 export async function uploadSubmissionAttachment(
@@ -79,6 +68,24 @@ export async function uploadSubmissionAttachment(
 }> {
   const validationErr = validateSubmissionFile(file);
   if (validationErr) throw new Error(validationErr);
+
+  if (auth.currentUser && auth.currentUser.uid === userId) {
+    const registered = await uploadAndRegisterFile({
+      user: auth.currentUser,
+      file,
+      category: 'submission_deliverable',
+      relatedEntityType: 'taskSubmission',
+      relatedEntityId: submissionId,
+      visibility: 'workspace',
+    });
+    return {
+      fileName: registered.fileName,
+      mimeType: registered.mimeType,
+      sizeBytes: registered.sizeBytes,
+      storagePath: registered.storagePath,
+      downloadUrl: registered.downloadUrl,
+    };
+  }
 
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
   const storagePath = `submissions/${userId}/${submissionId}/${Date.now()}_${safeName}`;
@@ -333,7 +340,7 @@ export function adminReviewWithdrawal(
   user: User,
   withdrawalId: string,
   payload: {
-    action: 'approve_for_payment' | 'mark_processing' | 'mark_paid' | 'reject' | 'hold';
+    action: 'approve_for_payment' | 'mark_processing' | 'mark_paid' | 'reject' | 'hold' | 'requeue';
     providerReference?: string;
     txHash?: string;
     reviewNotes?: string;
@@ -343,6 +350,18 @@ export function adminReviewWithdrawal(
   return authedJsonFetch<{ ok: boolean; withdrawalId: string; action: string }>(
     user,
     `/api/admin/withdrawals/${encodeURIComponent(withdrawalId)}/review`,
+    { method: 'POST', body: payload }
+  );
+}
+
+export function adminSettleTransaction(
+  user: User,
+  txId: string,
+  payload: { providerReference: string; note?: string }
+) {
+  return authedJsonFetch<{ ok: boolean; txId: string }>(
+    user,
+    `/api/admin/transactions/${encodeURIComponent(txId)}/settle`,
     { method: 'POST', body: payload }
   );
 }
@@ -370,8 +389,20 @@ export async function downloadAdminCsvReport(user: User, type: string): Promise<
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
     const errText = await res.text();
-    throw new Error(errText || 'Failed to export CSV report.');
+    if (contentType.includes('text/html') || errText.trimStart().toLowerCase().startsWith('<!doctype')) {
+      throw new Error(`Failed to export CSV report: server returned HTML (HTTP ${res.status}).`);
+    }
+    try {
+      const parsedErr = JSON.parse(errText) as unknown;
+      throw new Error(extractApiErrorMessage(parsedErr, 'Failed to export CSV report.'));
+    } catch (e) {
+      if (e instanceof Error && e.message && !e.message.startsWith('Unexpected token')) {
+        throw e;
+      }
+      throw new Error(errText || 'Failed to export CSV report.');
+    }
   }
   const csvBlob = await res.blob();
   const url = URL.createObjectURL(csvBlob);

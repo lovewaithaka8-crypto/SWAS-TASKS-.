@@ -8,6 +8,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
+import { extractApiErrorMessage, parseJsonApiResponse } from './apiClient';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { cleanText } from './validation';
 import {
@@ -23,6 +24,7 @@ import type {
   EmailDeliveryLog,
   EmailDeliveryStatus,
   EmailServiceStatusResponse,
+  EmailTemplatePreviewRecord,
 } from '../types/marketplace';
 
 function generateEmailLogId(): string {
@@ -32,9 +34,11 @@ function generateEmailLogId(): string {
 }
 
 function sortLogsDesc(items: EmailDeliveryLog[]): EmailDeliveryLog[] {
-  return [...items].sort(
-    (a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)
-  );
+  return [...items].sort((a, b) => {
+    const aTime = a.createdAt?.toMillis?.() ?? Number(a.createdAtMs || 0);
+    const bTime = b.createdAt?.toMillis?.() ?? Number(b.createdAtMs || 0);
+    return bTime - aTime;
+  });
 }
 
 export function buildDefaultCentralEmailSettings(updatedBy = 'system'): CentralEmailSettings {
@@ -110,25 +114,25 @@ export async function fetchEmailServiceStatus(
   verify = false
 ): Promise<EmailServiceStatusResponse> {
   const token = await user.getIdToken();
-  const res = await fetch(`/api/email/status${verify ? '?verify=true' : ''}`, {
+  const url = `/api/email/status${verify ? '?verify=true' : ''}`;
+  const res = await fetch(url, {
     method: 'GET',
     headers: {
+      Accept: 'application/json',
       Authorization: `Bearer ${token}`,
     },
   });
-
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || `Failed to check email service status (${res.status}).`);
-  }
-
-  return (await res.json()) as EmailServiceStatusResponse;
+  const parsed = await parseJsonApiResponse<
+    EmailServiceStatusResponse & { data?: EmailServiceStatusResponse }
+  >(res, url);
+  return (parsed.data?.configured !== undefined ? parsed.data : parsed) as EmailServiceStatusResponse;
 }
 
 export interface EmailDispatchResult {
   sent: boolean;
   status: EmailDeliveryStatus;
   messageId?: string;
+  logId?: string;
   error?: string;
 }
 
@@ -140,7 +144,7 @@ export async function sendTestEmailFromControlCentre(
   if (!currentUser || !currentUser.emailVerified || currentUser.uid !== user.uid) {
     return {
       sent: false,
-      status: 'failed',
+      status: 'FAILED',
       error: 'Active verified administrator session is required.',
     };
   }
@@ -148,6 +152,7 @@ export async function sendTestEmailFromControlCentre(
   const token = await currentUser.getIdToken();
   const subject = '[SWAS TASKS] Central Control Centre Verification Test Email';
   let result: EmailDispatchResult;
+  let serverLogged = false;
 
   try {
     const res = await fetch('/api/email/test', {
@@ -162,40 +167,46 @@ export async function sendTestEmailFromControlCentre(
       sent?: boolean;
       status?: EmailDeliveryStatus;
       messageId?: string;
-      error?: string;
+      logId?: string;
+      error?: unknown;
     };
+    serverLogged = Boolean(data.logId);
 
     if (res.ok && data.sent) {
       result = {
         sent: true,
-        status: 'sent',
+        status: data.status || 'SENT_TO_PROVIDER',
         messageId: data.messageId,
+        logId: data.logId,
       };
     } else {
       result = {
         sent: false,
-        status: data.status === 'not_configured' ? 'not_configured' : 'failed',
-        error: data.error || 'EMAIL SERVICE NOT CONFIGURED',
+        status: data.status === 'not_configured' ? 'not_configured' : data.status || 'FAILED',
+        logId: data.logId,
+        error: extractApiErrorMessage(data, 'EMAIL SERVICE NOT CONFIGURED'),
       };
     }
   } catch (err) {
     result = {
       sent: false,
-      status: 'failed',
+      status: 'FAILED',
       error: err instanceof Error ? err.message : 'Network error calling email service.',
     };
   }
 
-  await writeEmailDeliveryLog({
-    actorId: currentUser.uid,
-    surface: 'control_centre',
-    category: 'test_email',
-    recipientEmail,
-    subject,
-    status: result.status,
-    providerMessageId: result.messageId,
-    errorMessage: result.error,
-  }).catch(() => undefined);
+  if (!serverLogged) {
+    await writeEmailDeliveryLog({
+      actorId: currentUser.uid,
+      surface: 'control_centre',
+      category: 'test_email',
+      recipientEmail,
+      subject,
+      status: result.status,
+      providerMessageId: result.messageId,
+      errorMessage: result.error,
+    }).catch(() => undefined);
+  }
 
   return result;
 }
@@ -223,12 +234,13 @@ export async function dispatchPlatformEmail(params: {
   ) {
     return {
       sent: false,
-      status: 'failed',
+      status: 'FAILED',
       error: 'Verified user session and recipient email are required.',
     };
   }
 
   let result: EmailDispatchResult;
+  let serverLogged = false;
   try {
     const token = await activeUser.getIdToken();
     const res = await fetch('/api/email/send', {
@@ -251,42 +263,158 @@ export async function dispatchPlatformEmail(params: {
       sent?: boolean;
       status?: EmailDeliveryStatus;
       messageId?: string;
-      error?: string;
+      logId?: string;
+      error?: unknown;
     };
+    serverLogged = Boolean(data.logId);
 
     if (res.ok && data.sent) {
       result = {
         sent: true,
-        status: 'sent',
+        status: data.status || 'SENT_TO_PROVIDER',
         messageId: data.messageId,
+        logId: data.logId,
       };
     } else {
       result = {
         sent: false,
-        status: data.status === 'not_configured' ? 'not_configured' : 'failed',
-        error: data.error || 'EMAIL SERVICE NOT CONFIGURED',
+        status: data.status === 'not_configured' ? 'not_configured' : data.status || 'FAILED',
+        logId: data.logId,
+        error: extractApiErrorMessage(data, 'EMAIL SERVICE NOT CONFIGURED'),
       };
     }
   } catch (err) {
     result = {
       sent: false,
-      status: 'failed',
+      status: 'FAILED',
       error: err instanceof Error ? err.message : 'Unable to reach email service.',
     };
   }
 
-  await writeEmailDeliveryLog({
-    actorId: activeUser.uid,
-    surface: params.surface,
-    category: params.category,
-    recipientEmail: params.recipientEmail,
-    subject: resolvedSubject,
-    status: result.status,
-    providerMessageId: result.messageId,
-    errorMessage: result.error,
-  }).catch(() => undefined);
+  if (!serverLogged) {
+    await writeEmailDeliveryLog({
+      actorId: activeUser.uid,
+      surface: params.surface,
+      category: params.category,
+      recipientEmail: params.recipientEmail,
+      subject: resolvedSubject,
+      status: result.status,
+      providerMessageId: result.messageId,
+      errorMessage: result.error,
+    }).catch(() => undefined);
+  }
 
   return result;
+}
+
+export async function triggerServerEmailEvent(
+  user: User | null | undefined,
+  eventType: string,
+  entityId?: string,
+  extra?: Record<string, string>
+): Promise<void> {
+  if (!user || !user.emailVerified) return;
+  try {
+    const token = await user.getIdToken();
+    await fetch('/api/notifications/email-event', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ eventType, entityId, extra }),
+    });
+  } catch {
+    // Non-blocking notification trigger
+  }
+}
+
+export async function requestAntiEnumerationPasswordReset(
+  email: string
+): Promise<{ ok: boolean; message: string }> {
+  const res = await fetch('/api/auth/password-reset', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email.trim().toLowerCase() }),
+  });
+  const data = await parseJsonApiResponse<{
+    ok?: boolean;
+    message?: string;
+    data?: { message?: string };
+  }>(res, '/api/auth/password-reset');
+  return {
+    ok: true,
+    message:
+      data.message ||
+      data.data?.message ||
+      'If an account with that email address exists, password reset instructions have been sent.',
+  };
+}
+
+export async function fetchEmailTemplatesPreview(user: User): Promise<{
+  identity: {
+    noReplyAddress: string;
+    displayName: string;
+    replyToAddress: string;
+  };
+  templates: EmailTemplatePreviewRecord[];
+}> {
+  const token = await user.getIdToken();
+  const res = await fetch('/api/admin/email/templates', {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+  });
+  const parsed = await parseJsonApiResponse<{
+    identity?: {
+      noReplyAddress: string;
+      displayName: string;
+      replyToAddress: string;
+    };
+    templates?: EmailTemplatePreviewRecord[];
+    data?: {
+      identity: {
+        noReplyAddress: string;
+        displayName: string;
+        replyToAddress: string;
+      };
+      templates: EmailTemplatePreviewRecord[];
+    };
+  }>(res, '/api/admin/email/templates');
+  return (parsed.data?.templates ? parsed.data : parsed) as {
+    identity: {
+      noReplyAddress: string;
+      displayName: string;
+      replyToAddress: string;
+    };
+    templates: EmailTemplatePreviewRecord[];
+  };
+}
+
+export async function retryEmailDeliveryLog(
+  user: User,
+  logId: string
+): Promise<EmailDispatchResult> {
+  const token = await user.getIdToken();
+  const res = await fetch(`/api/admin/email/logs/${encodeURIComponent(logId)}/retry`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    sent?: boolean;
+    status?: EmailDeliveryStatus;
+    messageId?: string;
+    logId?: string;
+    error?: unknown;
+  };
+  if (!res.ok && !data.status) {
+    throw new Error(extractApiErrorMessage(data, `Retry failed (${res.status}).`));
+  }
+  return {
+    sent: Boolean(data.sent),
+    status: data.status || 'FAILED',
+    messageId: data.messageId,
+    logId: data.logId || logId,
+    error: data.error ? extractApiErrorMessage(data, 'Retry failed.') : undefined,
+  };
 }
 
 export function subscribeCentralEmailSettings(

@@ -24,7 +24,9 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
     }
 
     function isOwner(userId) {
@@ -33,8 +35,29 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'lovewaithaka8@gmail.com'
+        ('email' in request.auth.token && request.auth.token.email.lower() == 'sswastasksorg@gmail.com') ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          (!('enabled' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
+           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.enabled == true)
+        )
+      );
+    }
+
+    function isActiveStaff() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/staffMembers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/staffMembers/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    function staffData() {
+      return get(/databases/$(database)/documents/staffMembers/$(request.auth.uid)).data;
+    }
+
+    function hasStaffDept(dept) {
+      return isActiveStaff() && (
+        staffData().department == dept ||
+        ('additionalDepartments' in staffData() && dept in staffData().additionalDepartments)
       );
     }
 
@@ -170,7 +193,7 @@ service cloud.firestore {
         && (!('skills' in data) || isBoundedStringList(data.skills, 8))
         && data.budgetKes is number && data.budgetKes >= 50 && data.budgetKes <= 5000000
         && data.deadline is string && data.deadline.size() >= 4 && data.deadline.size() <= 32
-        && (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 400))
+        && (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 800))
         && data.visibility in ['public', 'invite_only']
         && data.status in ['open', 'paused', 'in_progress', 'completed', 'closed']
         && (!('executionMode' in data) || data.executionMode in ['bid_marketplace', 'direct_claim'])
@@ -227,7 +250,7 @@ service cloud.firestore {
         && data.deadline is string && data.deadline.size() >= 4 && data.deadline.size() <= 32
         && data.status in ['active', 'submitted', 'revision_requested', 'completed']
         && (!('submissionNotes' in data) || (data.submissionNotes is string && data.submissionNotes.size() <= 2000))
-        && (!('submissionUrl' in data) || (data.submissionUrl is string && data.submissionUrl.size() <= 400))
+        && (!('submissionUrl' in data) || (data.submissionUrl is string && data.submissionUrl.size() <= 800))
         && (!('clientFeedback' in data) || (data.clientFeedback is string && data.clientFeedback.size() <= 800))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -496,9 +519,9 @@ service cloud.firestore {
           'enabledCategories', 'subjectTemplates', 'updatedBy', 'updatedAt'
         ])
         && data.platformName == 'SWAS TASKS'
-        && data.senderEmail == 'swastaskorg@gmail.com'
-        && data.senderName == 'SWAS TASKS'
-        && data.replyToEmail == 'swastaskorg@gmail.com'
+        && data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 254
+        && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80
+        && data.replyToEmail is string && data.replyToEmail.size() >= 3 && data.replyToEmail.size() <= 254
         && data.spfStatusLabel is string && data.spfStatusLabel.size() >= 1 && data.spfStatusLabel.size() <= 120
         && data.dkimStatusLabel is string && data.dkimStatusLabel.size() >= 1 && data.dkimStatusLabel.size() <= 120
         && data.dmarcStatusLabel is string && data.dmarcStatusLabel.size() >= 1 && data.dmarcStatusLabel.size() <= 120
@@ -517,17 +540,21 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'actorId', 'surface', 'category', 'recipientEmail',
           'senderEmail', 'senderName', 'replyToEmail',
-          'subject', 'status', 'providerMessageId', 'errorMessage', 'createdAt'
+          'subject', 'status', 'providerMessageId', 'errorMessage', 'createdAt',
+          'notificationId', 'recipientUid', 'eventType', 'templateId',
+          'retryCount', 'attemptAtMs', 'createdAtMs', 'dedupeKey',
+          'relatedEntityType', 'relatedEntityId', 'providerResponse',
+          'lastRetryBy', 'webhookConfirmedAtMs', 'templateParams'
         ])
         && isValidId(data.actorId)
         && data.surface in ['website', 'control_centre']
         && data.category is string && data.category.size() >= 2 && data.category.size() <= 64
         && data.recipientEmail is string && data.recipientEmail.size() >= 3 && data.recipientEmail.size() <= 254
-        && data.senderEmail == 'swastaskorg@gmail.com'
-        && data.senderName == 'SWAS TASKS'
-        && data.replyToEmail == 'swastaskorg@gmail.com'
+        && data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 254
+        && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80
+        && data.replyToEmail is string && data.replyToEmail.size() >= 3 && data.replyToEmail.size() <= 254
         && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 200
-        && data.status in ['sent', 'failed', 'not_configured']
+        && data.status in ['QUEUED', 'SENDING', 'SENT_TO_PROVIDER', 'DELIVERED', 'FAILED', 'RETRYING', 'sent', 'failed', 'not_configured']
         && (!('providerMessageId' in data) || (data.providerMessageId is string && data.providerMessageId.size() <= 200))
         && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 500))
         && data.createdAt is timestamp;
@@ -651,6 +678,87 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll([
+          'id', 'siteName', 'officialEmail', 'maintenanceMode',
+          'financeSettings', 'registrationSettings', 'updatedBy', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'siteName', 'tagline', 'logoUrl', 'backgroundUrl', 'officialEmail', 'supportPhone',
+          'themeSettings', 'maintenanceMode', 'financeSettings', 'registrationSettings', 'updatedBy', 'updatedAtMs'
+        ])
+        && data.id == 'global'
+        && data.siteName is string && data.siteName.size() >= 2 && data.siteName.size() <= 60
+        && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 160))
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500))
+        && (!('backgroundUrl' in data) || (data.backgroundUrl is string && data.backgroundUrl.size() <= 500))
+        && data.officialEmail is string && data.officialEmail.size() >= 3 && data.officialEmail.size() <= 120
+        && (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 40))
+        && (!('themeSettings' in data) || data.themeSettings is map)
+        && data.maintenanceMode is map
+        && data.financeSettings is map
+        && data.registrationSettings is map
+        && isValidId(data.updatedBy)
+        && data.updatedAtMs is number;
+    }
+
+    function isValidDispute(data) {
+      return data.keys().hasAll([
+          'id', 'raisedByUid', 'raisedByName', 'raisedByRole',
+          'category', 'subject', 'description', 'status', 'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'raisedByUid', 'raisedByName', 'raisedByRole',
+          'againstUid', 'taskId', 'taskTitle', 'assignmentId', 'submissionId',
+          'category', 'subject', 'description', 'amountKes', 'status',
+          'resolutionNote', 'resolvedBy', 'resolvedAtMs', 'createdAtMs', 'updatedAtMs'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.raisedByUid)
+        && data.raisedByName is string && data.raisedByName.size() >= 2 && data.raisedByName.size() <= 80
+        && data.raisedByRole in ['worker', 'client']
+        && data.category in ['payment_dispute', 'quality_dispute', 'deadline_dispute', 'account_complaint', 'other']
+        && data.subject is string && data.subject.size() >= 4 && data.subject.size() <= 140
+        && data.description is string && data.description.size() >= 15 && data.description.size() <= 2500
+        && data.status in ['open', 'under_review', 'resolved', 'escalated', 'closed']
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 1000))
+        && (!('resolvedBy' in data) || isValidId(data.resolvedBy))
+        && (!('resolvedAtMs' in data) || data.resolvedAtMs is number)
+        && data.createdAtMs is number
+        && data.updatedAtMs is number;
+    }
+
+    function isValidFileAsset(data) {
+      return data.keys().hasAll([
+          'id', 'fileName', 'mimeType', 'sizeBytes', 'storagePath', 'downloadUrl',
+          'category', 'visibility', 'uploadedBy', 'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fileName', 'mimeType', 'sizeBytes', 'storagePath', 'bucketName',
+          'downloadUrl', 'category', 'visibility', 'uploadedBy', 'uploadedByEmail',
+          'relatedEntityType', 'relatedEntityId', 'createdAtMs', 'updatedAtMs'
+        ])
+        && isValidId(data.id)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 120
+        && data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 26214400
+        && data.storagePath is string && data.storagePath.size() >= 5 && data.storagePath.size() <= 500
+        && data.downloadUrl is string && data.downloadUrl.size() >= 10 && data.downloadUrl.size() <= 1000
+        && data.category in [
+          'branding_logo', 'branding_background', 'avatar', 'staff_document',
+          'task_attachment', 'submission_deliverable', 'finance_receipt',
+          'dispute_evidence', 'report'
+        ]
+        && data.visibility in ['private', 'workspace', 'public']
+        && isValidId(data.uploadedBy)
+        && (!('bucketName' in data) || (data.bucketName is string && data.bucketName.size() <= 200))
+        && (!('uploadedByEmail' in data) || (data.uploadedByEmail is string && data.uploadedByEmail.size() <= 254))
+        && (!('relatedEntityType' in data) || (data.relatedEntityType is string && data.relatedEntityType.size() <= 60))
+        && (!('relatedEntityId' in data) || (data.relatedEntityId is string && data.relatedEntityId.size() <= 128))
+        && data.createdAtMs is number
+        && data.updatedAtMs is number;
+    }
+
     // --- Collection Rules ---
 
     match /admins/{adminId} {
@@ -673,15 +781,35 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (
+        isOwner(userId)
+        || isAdmin()
+        || hasStaffDept('user_management')
+        || hasStaffDept('client_management')
+        || hasStaffDept('finance_control')
+      );
+      allow list: if isAdmin()
+        || hasStaffDept('user_management')
+        || hasStaffDept('client_management')
+        || hasStaffDept('finance_control');
 
       allow create: if isVerifiedUser()
         && isValidId(userId)
         && isValidUserPrivate(incoming())
         && isOwner(userId)
         && incoming().uid == request.auth.uid
-        && (!('accountStatus' in incoming()) || incoming().accountStatus in ['EMAIL_VERIFICATION_PENDING', 'PENDING_ADMIN_APPROVAL'])
+        && (
+          !('accountStatus' in incoming())
+          || incoming().accountStatus in ['EMAIL_VERIFICATION_PENDING', 'PENDING_ADMIN_APPROVAL']
+          || (
+            incoming().accountStatus == 'ACTIVE' && (
+              isAdmin() || (
+                exists(/databases/$(database)/documents/platformSettings/global) &&
+                get(/databases/$(database)/documents/platformSettings/global).data.registrationSettings.requireAdminApproval == false
+              )
+            )
+          )
+        )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -710,7 +838,11 @@ service cloud.firestore {
     }
 
     match /publicProfiles/{userId} {
-      allow get: if isValidId(userId) && existing().uid is string;
+      allow get: if isValidId(userId) && (
+        isOwner(userId)
+        || isAdmin()
+        || (resource != null && existing().uid is string)
+      );
       allow list: if existing().uid is string;
 
       allow create: if isVerifiedUser()
@@ -737,20 +869,30 @@ service cloud.firestore {
     }
 
     match /accountApplications/{applicationId} {
-      allow get: if isValidId(applicationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(applicationId) && isSignedIn() && (
+        isAdmin()
+        || hasStaffDept('user_management')
+        || hasStaffDept('client_management')
+        || (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || hasStaffDept('user_management') || hasStaffDept('client_management');
       allow create, update, delete: if false;
     }
 
     match /tasks/{taskId} {
       allow get: if isValidId(taskId) && (
-        existing().visibility == 'public'
-        || (isSignedIn() && existing().clientId == request.auth.uid)
-        || isAdmin()
+        isAdmin()
+        || hasStaffDept('task_monitoring')
+        || hasStaffDept('bids_assignments')
+        || hasStaffDept('client_management')
+        || (resource != null && (existing().visibility == 'public' || (isSignedIn() && existing().clientId == request.auth.uid)))
       );
       allow list: if existing().visibility == 'public'
         || (isSignedIn() && existing().clientId == request.auth.uid)
-        || isAdmin();
+        || isAdmin()
+        || hasStaffDept('task_monitoring')
+        || hasStaffDept('bids_assignments')
+        || hasStaffDept('client_management');
 
       allow create: if isValidId(taskId)
         && isValidTask(incoming())
@@ -785,70 +927,87 @@ service cloud.firestore {
     }
 
     match /taskCategories/{categoryId} {
-      allow get: if isValidId(categoryId) && (existing().enabled == true || isAdmin());
-      allow list: if existing().enabled == true || isAdmin();
+      allow get: if isValidId(categoryId) && (isAdmin() || hasStaffDept('task_monitoring') || (resource != null && existing().enabled == true));
+      allow list: if existing().enabled == true || isAdmin() || hasStaffDept('task_monitoring');
       allow create, update, delete: if false;
     }
 
     match /taskSources/{sourceId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('task_monitoring');
       allow create, update, delete: if false;
     }
 
     match /taskSourceImports/{importId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('task_monitoring');
       allow create, update, delete: if false;
     }
 
     match /taskVersions/{versionId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('task_monitoring');
       allow create, update, delete: if false;
     }
 
     match /taskReservations/{reservationId} {
-      allow get: if isValidId(reservationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(reservationId) && isSignedIn() && (
+        isAdmin() || hasStaffDept('bids_assignments') || (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin() || hasStaffDept('bids_assignments')
+      );
       allow create, update, delete: if false;
     }
 
     match /taskSubmissions/{submissionId} {
-      allow get: if isValidId(submissionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(submissionId) && isSignedIn() && (
+        isAdmin() || hasStaffDept('bids_assignments') || hasStaffDept('task_monitoring') || (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin() || hasStaffDept('bids_assignments') || hasStaffDept('task_monitoring')
+      );
       allow create, update, delete: if false;
     }
 
     match /submissionAttachments/{attachmentId} {
-      allow get: if isValidId(attachmentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(attachmentId) && isSignedIn() && (
+        isAdmin() || hasStaffDept('bids_assignments') || hasStaffDept('task_monitoring') || (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin() || hasStaffDept('bids_assignments') || hasStaffDept('task_monitoring')
+      );
       allow create, update, delete: if false;
     }
 
     match /taskReviews/{reviewId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('bids_assignments');
       allow create, update, delete: if false;
     }
 
     match /taskCorrections/{correctionId} {
-      allow get: if isValidId(correctionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(correctionId) && isSignedIn() && (
+        isAdmin() || hasStaffDept('bids_assignments') || (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin() || hasStaffDept('bids_assignments')
+      );
       allow create, update, delete: if false;
     }
 
     match /taskApprovalTimers/{timerId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('bids_assignments');
       allow create, update, delete: if false;
     }
 
     match /bids/{bidId} {
       allow get: if isValidId(bidId) && isSignedIn() && (
-        existing().workerId == request.auth.uid
-        || existing().clientId == request.auth.uid
-        || isAdmin()
+        isAdmin()
+        || hasStaffDept('bids_assignments')
+        || (resource != null && (existing().workerId == request.auth.uid || existing().clientId == request.auth.uid))
       );
       allow list: if isSignedIn() && (
         existing().workerId == request.auth.uid
         || existing().clientId == request.auth.uid
         || isAdmin()
+        || hasStaffDept('bids_assignments')
       );
 
       allow create: if isWorker()
@@ -884,14 +1043,15 @@ service cloud.firestore {
 
     match /assignments/{assignmentId} {
       allow get: if isValidId(assignmentId) && isSignedIn() && (
-        existing().workerId == request.auth.uid
-        || existing().clientId == request.auth.uid
-        || isAdmin()
+        isAdmin()
+        || hasStaffDept('bids_assignments')
+        || (resource != null && (existing().workerId == request.auth.uid || existing().clientId == request.auth.uid))
       );
       allow list: if isSignedIn() && (
         existing().workerId == request.auth.uid
         || existing().clientId == request.auth.uid
         || isAdmin()
+        || hasStaffDept('bids_assignments')
       );
 
       allow create: if isClient()
@@ -957,7 +1117,11 @@ service cloud.firestore {
     }
 
     match /conversations/{conversationId} {
-      allow get: if isValidId(conversationId) && isSignedIn() && (request.auth.uid in existing().participants || isAdmin());
+      allow get: if isValidId(conversationId) && isSignedIn() && (
+        isAdmin()
+        || (resource != null && request.auth.uid in existing().participants)
+        || (resource == null && conversationId.matches('^conv_.*' + request.auth.uid + '.*$'))
+      );
       allow list: if isSignedIn() && (request.auth.uid in existing().participants || isAdmin());
 
       allow create: if isVerifiedUser()
@@ -1003,7 +1167,7 @@ service cloud.firestore {
     }
 
     match /notifications/{notificationId} {
-      allow get: if isValidId(notificationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(notificationId) && isSignedIn() && (isAdmin() || (resource != null && existing().userId == request.auth.uid));
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
 
       allow create: if isVerifiedUser()
@@ -1023,12 +1187,14 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
 
-      allow delete: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(notificationId)
+        && (existing().userId == request.auth.uid || isAdmin());
     }
 
     match /wallets/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin() || hasStaffDept('finance_control'));
+      allow list: if isAdmin() || hasStaffDept('finance_control');
 
       allow create: if isVerifiedUser()
         && isValidId(userId)
@@ -1054,20 +1220,20 @@ service cloud.firestore {
     }
 
     match /walletLedger/{entryId} {
-      allow get: if isValidId(entryId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(entryId) && isSignedIn() && (isAdmin() || hasStaffDept('finance_control') || (resource != null && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin() || hasStaffDept('finance_control'));
       allow create, update, delete: if false;
     }
 
     match /earnings/{earningId} {
-      allow get: if isValidId(earningId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(earningId) && isSignedIn() && (isAdmin() || hasStaffDept('finance_control') || (resource != null && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin() || hasStaffDept('finance_control'));
       allow create, update, delete: if false;
     }
 
     match /transactions/{txId} {
-      allow get: if isValidId(txId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(txId) && isSignedIn() && (isAdmin() || hasStaffDept('finance_control') || (resource != null && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin() || hasStaffDept('finance_control'));
 
       allow create: if isValidId(txId)
         && isValidTransaction(incoming())
@@ -1108,8 +1274,8 @@ service cloud.firestore {
     }
 
     match /withdrawals/{withdrawalId} {
-      allow get: if isValidId(withdrawalId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(withdrawalId) && isSignedIn() && (isAdmin() || hasStaffDept('finance_control') || (resource != null && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin() || hasStaffDept('finance_control'));
 
       // Withdrawals are created & balance-reserved atomically by the backend API (/api/withdrawals/request)
       // or by Admin tooling; clients cannot bypass balance reservation directly.
@@ -1137,7 +1303,12 @@ service cloud.firestore {
     }
 
     match /payoutAccounts/{accountId} {
-      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(accountId) && isSignedIn() && (
+        isAdmin()
+        || hasStaffDept('finance_control')
+        || (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin() || hasStaffDept('finance_control'));
 
       allow create: if isVerifiedUser()
         && isValidId(accountId)
@@ -1175,7 +1346,7 @@ service cloud.firestore {
     match /financialConfig/{configId} {
       allow get, list: if isSignedIn();
 
-      allow create, update: if isAdmin()
+      allow create, update: if (isAdmin() || hasStaffDept('finance_control'))
         && isValidId(configId)
         && isValidFinancialConfig(incoming())
         && incoming().updatedBy == request.auth.uid
@@ -1185,7 +1356,7 @@ service cloud.firestore {
     }
 
     match /financialAuditLogs/{logId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('finance_control');
 
       allow create: if isVerifiedUser()
         && isValidId(logId)
@@ -1203,14 +1374,14 @@ service cloud.firestore {
     }
 
     match /announcements/{announcementId} {
-      allow get: if isValidId(announcementId) && isSignedIn() && (existing().published == true || isAdmin());
+      allow get: if isValidId(announcementId) && isSignedIn() && (isAdmin() || (resource != null && existing().published == true));
       allow list: if isSignedIn() && (existing().published == true || isAdmin());
       allow create, update, delete: if false;
     }
 
     match /referrals/{referralId} {
       allow get: if isValidId(referralId) && isSignedIn() && (
-        existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid || isAdmin()
+        isAdmin() || (resource != null && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid))
       );
       allow list: if isSignedIn() && (
         existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid || isAdmin()
@@ -1219,19 +1390,31 @@ service cloud.firestore {
     }
 
     match /auditLogs/{logId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('activity_logs');
       allow create, update, delete: if false;
     }
 
     match /securityEvents/{eventId} {
-      allow get: if isValidId(eventId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(eventId) && isSignedIn() && (
+        isAdmin() || hasStaffDept('activity_logs') || (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || hasStaffDept('activity_logs');
       allow create, update, delete: if false;
     }
 
     match /supportTickets/{ticketId} {
-      allow get: if isValidId(ticketId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(ticketId) && isSignedIn() && (
+        isAdmin()
+        || hasStaffDept('client_management')
+        || hasStaffDept('user_management')
+        || (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid
+        || isAdmin()
+        || hasStaffDept('client_management')
+        || hasStaffDept('user_management')
+      );
 
       allow create: if isVerifiedUser()
         && isValidId(ticketId)
@@ -1240,13 +1423,19 @@ service cloud.firestore {
         && incoming().status == 'open'
         && incoming().createdAt == request.time;
 
-      allow update, delete: if false;
+      allow update: if (isAdmin() || hasStaffDept('client_management'))
+        && isValidId(ticketId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNote', 'resolvedBy', 'updatedAtMs']);
+
+      allow delete: if false;
     }
 
     match /emailSettings/{settingId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('platform_settings');
 
-      allow create, update: if isAdmin()
+      allow create, update: if (isAdmin() || hasStaffDept('platform_settings'))
         && isValidId(settingId)
         && isValidCentralEmailSettings(incoming())
         && incoming().updatedBy == request.auth.uid
@@ -1256,7 +1445,7 @@ service cloud.firestore {
     }
 
     match /emailLogs/{logId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasStaffDept('platform_settings') || hasStaffDept('activity_logs');
 
       allow create: if isVerifiedUser()
         && isValidId(logId)
@@ -1268,7 +1457,7 @@ service cloud.firestore {
     }
 
     match /policyCategories/{categoryId} {
-      allow get: if isValidId(categoryId) && (existing().enabled == true || isAdmin());
+      allow get: if isValidId(categoryId) && (isAdmin() || (resource != null && existing().enabled == true));
       allow list: if existing().enabled == true || isAdmin();
 
       allow create, update: if isAdmin()
@@ -1281,7 +1470,7 @@ service cloud.firestore {
     }
 
     match /policies/{policyId} {
-      allow get: if isValidId(policyId) && (existing().status in ['published', 'updated'] || isAdmin());
+      allow get: if isValidId(policyId) && (isAdmin() || (resource != null && existing().status in ['published', 'updated']));
       allow list: if existing().status in ['published', 'updated'] || isAdmin();
 
       allow create: if isAdmin()
@@ -1302,7 +1491,7 @@ service cloud.firestore {
     }
 
     match /policyRevisions/{revisionId} {
-      allow get: if isValidId(revisionId) && (existing().status in ['published', 'updated'] || isAdmin());
+      allow get: if isValidId(revisionId) && (isAdmin() || (resource != null && existing().status in ['published', 'updated']));
       allow list: if existing().status in ['published', 'updated'] || isAdmin();
 
       allow create: if isAdmin()
@@ -1315,7 +1504,7 @@ service cloud.firestore {
     }
 
     match /policyAcceptances/{acceptanceId} {
-      allow get: if isValidId(acceptanceId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(acceptanceId) && isSignedIn() && (isAdmin() || (resource != null && existing().userId == request.auth.uid));
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn()
@@ -1328,7 +1517,7 @@ service cloud.firestore {
     }
 
     match /policyRegistry/{registryId} {
-      allow get: if isValidId(registryId) && (existing().public == true || isAdmin());
+      allow get: if isValidId(registryId) && (isAdmin() || (resource != null && existing().public == true));
       allow list: if existing().public == true || isAdmin();
 
       allow create, update: if isAdmin()
@@ -1338,6 +1527,137 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow delete: if false;
+    }
+
+    match /platformSettings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'global' || isAdmin() || hasStaffDept('platform_settings'));
+      allow list: if isAdmin() || hasStaffDept('platform_settings');
+
+      allow create, update: if (isAdmin() || hasStaffDept('platform_settings'))
+        && settingId == 'global'
+        && isValidPlatformSettings(incoming())
+        && incoming().updatedBy == request.auth.uid;
+
+      allow delete: if false;
+    }
+
+    // Staff members cannot self-modify status, department, or permissions; all writes happen via verified Super Admin backend APIs.
+    match /staffMembers/{staffId} {
+      allow get: if isValidId(staffId) && (isOwner(staffId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /staffInvitations/{invitationId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /staffWorkplaces/{workplaceId} {
+      allow get: if isValidId(workplaceId) && (
+        isAdmin()
+        || (isVerifiedUser() && resource != null && existing().linkedUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && existing().linkedUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /staffLoginHistory/{entryId} {
+      allow get, list: if isAdmin() || hasStaffDept('activity_logs');
+      allow create, update, delete: if false;
+    }
+
+    match /connectedApps/{appId} {
+      allow get, list: if isAdmin() || hasStaffDept('api_management');
+      allow create, update, delete: if false;
+    }
+
+    match /apiKeys/{keyId} {
+      allow get, list: if isAdmin() || hasStaffDept('api_management');
+      allow create, update, delete: if false;
+    }
+
+    match /webhookEndpoints/{webhookId} {
+      allow get, list: if isAdmin() || hasStaffDept('api_management');
+      allow create, update, delete: if false;
+    }
+
+    match /apiRequestLogs/{logId} {
+      allow get, list: if isAdmin() || hasStaffDept('api_management');
+      allow create, update, delete: if false;
+    }
+
+    match /webhookLogs/{logId} {
+      allow get, list: if isAdmin() || hasStaffDept('api_management');
+      allow create, update, delete: if false;
+    }
+
+    match /disputes/{disputeId} {
+      allow get: if isValidId(disputeId) && isSignedIn() && (
+        isAdmin()
+        || hasStaffDept('bids_assignments')
+        || hasStaffDept('client_management')
+        || (resource != null && existing().raisedByUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        existing().raisedByUid == request.auth.uid
+        || isAdmin()
+        || hasStaffDept('bids_assignments')
+        || hasStaffDept('client_management')
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(disputeId)
+        && isValidDispute(incoming())
+        && incoming().id == disputeId
+        && incoming().raisedByUid == request.auth.uid
+        && incoming().status == 'open';
+
+      allow update: if (isAdmin() || hasStaffDept('bids_assignments'))
+        && isValidId(disputeId)
+        && isValidDispute(incoming())
+        && incoming().id == existing().id
+        && incoming().raisedByUid == existing().raisedByUid
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolutionNote', 'resolvedBy', 'resolvedAtMs', 'updatedAtMs'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /fileAssets/{assetId} {
+      allow get: if isValidId(assetId) && (
+        isAdmin()
+        || hasStaffDept('task_monitoring')
+        || hasStaffDept('bids_assignments')
+        || hasStaffDept('finance_control')
+        || hasStaffDept('platform_settings')
+        || hasStaffDept('activity_logs')
+        || (resource != null && (existing().visibility == 'public' || (isSignedIn() && existing().uploadedBy == request.auth.uid)))
+      );
+
+      allow list: if existing().visibility == 'public'
+        || (isSignedIn() && existing().uploadedBy == request.auth.uid)
+        || isAdmin()
+        || hasStaffDept('task_monitoring')
+        || hasStaffDept('bids_assignments')
+        || hasStaffDept('finance_control')
+        || hasStaffDept('platform_settings')
+        || hasStaffDept('activity_logs');
+
+      allow create: if isVerifiedUser()
+        && isValidId(assetId)
+        && isValidFileAsset(incoming())
+        && incoming().id == assetId
+        && incoming().uploadedBy == request.auth.uid
+        && (!incoming().storagePath.matches('^branding/.*') || isAdmin() || hasStaffDept('platform_settings'));
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(assetId)
+        && (existing().uploadedBy == request.auth.uid || isAdmin());
     }
   }
 }

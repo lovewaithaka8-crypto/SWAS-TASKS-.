@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   browserLocalPersistence,
   browserSessionPersistence,
@@ -6,25 +6,38 @@ import {
   EmailAuthProvider,
   GoogleAuthProvider,
   linkWithCredential,
+  linkWithPhoneNumber,
   linkWithPopup,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
+  RecaptchaVerifier,
   sendEmailVerification,
-  sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signOut,
   updatePassword,
   updateProfile,
   type AuthCredential,
+  type ConfirmationResult,
   type User,
 } from 'firebase/auth';
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { SUPER_ADMIN_EMAIL } from '../lib/emailConfig';
-import { dispatchPlatformEmail } from '../lib/emailService';
+import { getDepartmentDefinition } from '../lib/controlCentreCatalog';
+import {
+  fetchSessionContext,
+  recordAuthenticatedLogin,
+  subscribeMyStaffProfile,
+} from '../lib/controlCentreService';
+import {
+  dispatchPlatformEmail,
+  requestAntiEnumerationPasswordReset,
+  triggerServerEmailEvent,
+} from '../lib/emailService';
 import {
   createUserAccountDocs,
   pushNotification,
@@ -35,7 +48,16 @@ import {
   syncVerificationStateBackend,
 } from '../lib/operationalService';
 import { recordPolicyAcceptances } from '../lib/policyService';
-import type { PolicyDocument, PublicProfile, UserPrivate, UserRole } from '../types/marketplace';
+import type {
+  AuthorizedWorkspaceOption,
+  PolicyDocument,
+  PublicProfile,
+  SessionContextResponse,
+  StaffMemberRecord,
+  UserPrivate,
+  UserRole,
+  WorkspacePortalType,
+} from '../types/marketplace';
 
 interface PendingPolicyAcceptanceInput {
   policy: PolicyDocument;
@@ -84,11 +106,14 @@ function clearPendingOnboarding() {
   }
 }
 
-function friendlyAuthError(err: unknown, context: 'google' | 'email' = 'email'): string {
+function friendlyAuthError(err: unknown, context: 'google' | 'email' | 'phone' = 'email'): string {
   const code = (err as { code?: string })?.code;
   if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
     if (context === 'google') {
       return 'Google Sign-In is not enabled in Firebase Authentication yet. Enable the Google provider in Firebase Console and verify this site’s domain under Authorized domains.';
+    }
+    if (context === 'phone') {
+      return 'Phone SMS authentication is not enabled in Firebase Authentication yet. Enable the Phone provider in Firebase Console.';
     }
     return 'Email and password authentication is temporarily unavailable while our team completes setup. Please use Continue with Google below for immediate access.';
   }
@@ -102,6 +127,17 @@ function friendlyAuthError(err: unknown, context: 'google' | 'email' = 'email'):
     'auth/user-not-found': 'No account found with that email address.',
     'auth/wrong-password': 'Incorrect password.',
     'auth/too-many-requests': 'Too many attempts. Wait a moment and try again.',
+    'auth/invalid-phone-number':
+      'Enter a valid phone number in international format (e.g., +254712345678).',
+    'auth/missing-phone-number':
+      'Enter a phone number in international format (e.g., +254712345678).',
+    'auth/invalid-verification-code':
+      'The 6-digit SMS verification code is incorrect. Check the SMS and try again.',
+    'auth/code-expired': 'The SMS verification code has expired. Request a new code.',
+    'auth/captcha-check-failed':
+      'Security verification failed. Refresh the page and try again.',
+    'auth/quota-exceeded':
+      'SMS verification quota reached temporarily. Try again later or sign in with Email or Google.',
     'auth/popup-closed-by-user':
       'Google sign-in was closed before finishing. Click Continue with Google to try again.',
     'auth/cancelled-popup-request':
@@ -113,15 +149,23 @@ function friendlyAuthError(err: unknown, context: 'google' | 'email' = 'email'):
     'auth/account-exists-with-different-credential':
       'An account with this email already exists using Email & Password. Enter your existing SWAS TASKS password below to securely link Google Sign-In.',
     'auth/credential-already-in-use':
-      'This Google account is already linked to another SWAS TASKS account.',
-    'auth/provider-already-linked': 'Google Sign-In is already linked to your account.',
+      'This sign-in credential is already linked to another SWAS TASKS account.',
+    'auth/provider-already-linked': 'This authentication method is already linked to your account.',
     'auth/network-request-failed':
       'Network error while connecting to authentication servers. Check your connection and try again.',
     'auth/user-disabled':
       'This account has been disabled. Contact SWAS TASKS support for assistance.',
-    'auth/requires-recent-login': 'Please verify your current password before updating.',
+    'auth/requires-recent-login': 'Please verify your current credentials before updating.',
   };
   return (code && map[code]) || (err instanceof Error ? err.message : 'Authentication failed.');
+}
+
+function normalizeE164Phone(input: string): string {
+  const cleaned = input.trim().replace(/[\s()-]/g, '');
+  if (!/^\+[1-9]\d{6,14}$/.test(cleaned)) {
+    throw new Error('Enter a valid international phone number starting with + (e.g., +254712345678).');
+  }
+  return cleaned;
 }
 
 interface AuthContextValue {
@@ -129,6 +173,14 @@ interface AuthContextValue {
   userPrivate: UserPrivate | null;
   publicProfile: PublicProfile | null;
   isSuperAdmin: boolean;
+  sessionContext: SessionContextResponse | null;
+  staffProfile: StaffMemberRecord | null;
+  authorizedWorkspaces: AuthorizedWorkspaceOption[];
+  activeWorkspace: WorkspacePortalType | null;
+  defaultPortal: WorkspacePortalType | 'pending_staff' | 'restricted' | null;
+  restrictionReason: string | null;
+  switchWorkspace: (portal: WorkspacePortalType) => void;
+  refreshSessionContext: () => Promise<void>;
   profileLoaded: boolean;
   needsOnboarding: boolean;
   authReady: boolean;
@@ -152,7 +204,21 @@ interface AuthContextValue {
     businessName?: string;
     acceptedPolicies?: PendingPolicyAcceptanceInput[];
   }) => Promise<boolean>;
+  registerStaffAccountWithEmail: (params: {
+    email: string;
+    password: string;
+    displayName: string;
+  }) => Promise<User | null>;
   loginWithEmail: (email: string, password: string, rememberMe?: boolean) => Promise<boolean>;
+  sendPhoneSignInOtp: (
+    phoneNumber: string,
+    containerId?: string,
+    rememberMe?: boolean
+  ) => Promise<boolean>;
+  confirmPhoneSignInOtp: (code: string) => Promise<boolean>;
+  sendPhoneLinkOtp: (phoneNumber: string, containerId?: string) => Promise<void>;
+  confirmPhoneLinkOtp: (code: string) => Promise<string>;
+  resetPhoneAuthChallenge: () => void;
   resetPassword: (email: string) => Promise<boolean>;
   changeAccountPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   reauthenticateCurrentUser: (password?: string) => Promise<void>;
@@ -169,12 +235,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [userPrivate, setUserPrivate] = useState<UserPrivate | null>(null);
   const [publicProfile, setPublicProfile] = useState<PublicProfile | null>(null);
   const [hasAdminDoc, setHasAdminDoc] = useState(false);
+  const [firestoreStaffProfile, setFirestoreStaffProfile] = useState<StaffMemberRecord | null>(null);
+  const [sessionContext, setSessionContext] = useState<SessionContextResponse | null>(null);
+  const [selectedWorkspaceOverride, setSelectedWorkspaceOverride] =
+    useState<WorkspacePortalType | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [emailAuthUnavailable, setEmailAuthUnavailable] = useState(false);
   const [pendingGoogleLink, setPendingGoogleLink] = useState<PendingGoogleLink | null>(null);
+  const recordedLoginUidRef = useRef<string | null>(null);
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const phoneConfirmationRef = useRef<ConfirmationResult | null>(null);
+
+  const loadSessionContextForUser = useCallback(async (user: User) => {
+    try {
+      const ctx = await fetchSessionContext(user);
+      setSessionContext(ctx);
+      if (user.emailVerified && recordedLoginUidRef.current !== user.uid) {
+        recordedLoginUidRef.current = user.uid;
+        void recordAuthenticatedLogin(user).catch(() => {});
+      }
+    } catch {
+      setSessionContext(null);
+    }
+  }, []);
+
+  const refreshSessionContext = useCallback(async () => {
+    const target = auth.currentUser || firebaseUser;
+    if (!target) return;
+    await loadSessionContextForUser(target);
+  }, [firebaseUser, loadSessionContextForUser]);
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (user) => {
@@ -184,6 +276,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUserPrivate(null);
         setPublicProfile(null);
         setHasAdminDoc(false);
+        setFirestoreStaffProfile(null);
+        setSessionContext(null);
+        setSelectedWorkspaceOverride(null);
+        recordedLoginUidRef.current = null;
         setProfileLoaded(false);
       }
     });
@@ -231,29 +327,173 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const unsubStaff = subscribeMyStaffProfile(firebaseUser.uid, (staff) => {
+      setFirestoreStaffProfile(staff);
+    });
+
     let cancelled = false;
     getDoc(doc(db, 'admins', firebaseUser.uid))
       .then((snap) => {
-        if (!cancelled) setHasAdminDoc(snap.exists());
+        if (!cancelled) {
+          setHasAdminDoc(snap.exists() && snap.data()?.enabled !== false);
+        }
       })
       .catch(() => {
         if (!cancelled) setHasAdminDoc(false);
       });
 
+    void loadSessionContextForUser(firebaseUser);
+
     return () => {
       cancelled = true;
       unsubPrivate();
       unsubPublic();
+      unsubStaff();
     };
-  }, [authReady, firebaseUser]);
+  }, [authReady, firebaseUser, loadSessionContextForUser]);
 
   const isSuperAdmin = Boolean(
     firebaseUser?.emailVerified &&
-      (firebaseUser.email?.trim().toLowerCase() === SUPER_ADMIN_EMAIL || hasAdminDoc)
+      (firebaseUser.email?.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
+        hasAdminDoc ||
+        sessionContext?.isSuperAdmin)
+  );
+
+  const staffProfile: StaffMemberRecord | null = useMemo(() => {
+    if (sessionContext && sessionContext.iamAvailable) {
+      return sessionContext.staffProfile || firestoreStaffProfile;
+    }
+    return firestoreStaffProfile || sessionContext?.staffProfile || null;
+  }, [sessionContext, firestoreStaffProfile]);
+
+  const { authorizedWorkspaces, defaultPortal, restrictionReason } = useMemo(() => {
+    if (!firebaseUser) {
+      return {
+        authorizedWorkspaces: [] as AuthorizedWorkspaceOption[],
+        defaultPortal: null as WorkspacePortalType | 'pending_staff' | 'restricted' | null,
+        restrictionReason: null as string | null,
+      };
+    }
+
+    // If backend Admin SDK succeeded cleanly, trust its authoritative workspaces unless fallback client staff/admin adds context
+    if (sessionContext && sessionContext.iamAvailable) {
+      return {
+        authorizedWorkspaces: sessionContext.authorizedWorkspaces || [],
+        defaultPortal: sessionContext.defaultWorkspace,
+        restrictionReason: sessionContext.restrictionReason || null,
+      };
+    }
+
+    // Graceful client-side derivation when IAM on external project isn't bound to runtime service account yet
+    const list: AuthorizedWorkspaceOption[] = [];
+    if (isSuperAdmin) {
+      list.push({
+        id: 'control_centre',
+        label: 'Central Control Centre',
+        description: 'Private Super Administrator governance and platform operations console.',
+      });
+    }
+    if (firebaseUser.emailVerified && staffProfile && staffProfile.status === 'ACTIVE') {
+      const dept = getDepartmentDefinition(staffProfile.department);
+      list.push({
+        id: 'department_workplace',
+        label: `${dept.label} Workplace`,
+        description: dept.workplaceDescription,
+        department: staffProfile.department,
+      });
+    }
+
+    const role = userPrivate?.role || null;
+    const status = userPrivate?.accountStatus || null;
+    const userRestricted =
+      status === 'SUSPENDED' || status === 'REJECTED' || status === 'CLOSED';
+    if (role && !userRestricted) {
+      list.push({
+        id: role,
+        label: role === 'client' ? 'Client Workspace' : 'Worker Workspace',
+        description:
+          role === 'client'
+            ? 'Post tasks, evaluate bids, and approve completed work.'
+            : 'Browse tasks, submit deliverables, and manage KES payouts.',
+      });
+    }
+
+    let derivedDefault: WorkspacePortalType | 'pending_staff' | 'restricted' = 'worker';
+    let reason: string | null = null;
+    if (isSuperAdmin) {
+      derivedDefault = 'control_centre';
+    } else if (staffProfile) {
+      if (staffProfile.status === 'ACTIVE') {
+        derivedDefault = 'department_workplace';
+      } else if (
+        staffProfile.status === 'PENDING_VERIFICATION' ||
+        staffProfile.status === 'INVITED'
+      ) {
+        derivedDefault = 'pending_staff';
+      } else {
+        derivedDefault = 'restricted';
+        reason =
+          staffProfile.suspendedReason ||
+          `Staff access status is ${staffProfile.status}. Contact your Super Administrator.`;
+      }
+    } else if (userRestricted) {
+      derivedDefault = 'restricted';
+      reason =
+        userPrivate?.suspendedReason ||
+        userPrivate?.statusReason ||
+        `Your account status is ${status}.`;
+    } else if (role === 'client') {
+      derivedDefault = 'client';
+    } else {
+      derivedDefault = 'worker';
+    }
+
+    return {
+      authorizedWorkspaces: list,
+      defaultPortal: derivedDefault,
+      restrictionReason: reason,
+    };
+  }, [firebaseUser, sessionContext, isSuperAdmin, staffProfile, userPrivate]);
+
+  const activeWorkspace: WorkspacePortalType | null = useMemo(() => {
+    if (!defaultPortal) return null;
+    if (defaultPortal === 'pending_staff' || defaultPortal === 'restricted') {
+      // Allow multi-role user who happens to have another valid workspace to see defaultPortal status
+      // unless they explicitly switched to an authorized workspace
+      if (
+        selectedWorkspaceOverride &&
+        authorizedWorkspaces.some((w) => w.id === selectedWorkspaceOverride)
+      ) {
+        return selectedWorkspaceOverride;
+      }
+      return null;
+    }
+    if (
+      selectedWorkspaceOverride &&
+      authorizedWorkspaces.some((w) => w.id === selectedWorkspaceOverride)
+    ) {
+      return selectedWorkspaceOverride;
+    }
+    return defaultPortal;
+  }, [defaultPortal, selectedWorkspaceOverride, authorizedWorkspaces]);
+
+  const switchWorkspace = useCallback(
+    (portal: WorkspacePortalType) => {
+      if (authorizedWorkspaces.some((w) => w.id === portal)) {
+        setSelectedWorkspaceOverride(portal);
+      }
+    },
+    [authorizedWorkspaces]
   );
 
   const needsOnboarding = Boolean(
-    authReady && firebaseUser && firebaseUser.emailVerified && profileLoaded && !userPrivate
+    authReady &&
+      firebaseUser &&
+      firebaseUser.emailVerified &&
+      profileLoaded &&
+      !userPrivate &&
+      !isSuperAdmin &&
+      !staffProfile
   );
 
   async function provisionAccountDocsWithFallback(
@@ -327,26 +567,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await provisionAccountDocsWithFallback(cred.user, onboarding);
         clearPendingOnboarding();
         if (cred.user.email) {
-          void dispatchPlatformEmail({
-            user: cred.user,
-            surface: 'website',
-            category:
-              onboarding.role === 'client' ? 'client_registration' : 'worker_registration',
-            recipientEmail: cred.user.email,
-            bodyText: `Welcome to SWAS TASKS! Your ${onboarding.role} workspace profile has been registered via Google Sign-In and queued for verification/approval.`,
+          void triggerServerEmailEvent(cred.user, 'account_registered', undefined, {
+            role: onboarding.role,
           });
         }
       } else if (cred.user.emailVerified) {
         await syncGoogleProfileMetadataIfNeeded(cred.user);
         void syncVerificationStateBackend(cred.user).catch(() => {});
         if (cred.user.email) {
-          void dispatchPlatformEmail({
-            user: cred.user,
-            surface: 'website',
-            category: 'login_security',
-            recipientEmail: cred.user.email,
-            bodyText: `A verified Google sign-in to your SWAS TASKS account was recorded at ${new Date().toUTCString()}.`,
-          });
+          void triggerServerEmailEvent(cred.user, 'login_security');
         }
       }
       return true;
@@ -450,6 +679,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  async function registerStaffAccountWithEmail(params: {
+    email: string;
+    password: string;
+    displayName: string;
+  }): Promise<User | null> {
+    setSigningIn(true);
+    setAuthError(null);
+    clearPendingOnboarding();
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, params.email.trim(), params.password);
+      await updateProfile(cred.user, { displayName: params.displayName.trim() });
+      await sendEmailVerification(cred.user);
+      setEmailAuthUnavailable(false);
+      return cred.user;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+        setEmailAuthUnavailable(true);
+      }
+      setAuthError(friendlyAuthError(err, 'email'));
+      return null;
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
   async function loginWithEmail(
     email: string,
     password: string,
@@ -462,13 +717,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
       setEmailAuthUnavailable(false);
       if (cred.user.emailVerified && cred.user.email) {
-        void dispatchPlatformEmail({
-          user: cred.user,
-          surface: 'website',
-          category: 'login_security',
-          recipientEmail: cred.user.email,
-          bodyText: `A verified sign-in to your SWAS TASKS account was recorded at ${new Date().toUTCString()}.`,
-        });
+        void triggerServerEmailEvent(cred.user, 'login_security');
       }
       return true;
     } catch (err) {
@@ -483,18 +732,153 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  function clearRecaptchaVerifier() {
+    if (recaptchaVerifierRef.current) {
+      try {
+        recaptchaVerifierRef.current.clear();
+      } catch {
+        // ignore clear error
+      }
+      recaptchaVerifierRef.current = null;
+    }
+  }
+
+  function resetPhoneAuthChallenge() {
+    phoneConfirmationRef.current = null;
+    clearRecaptchaVerifier();
+  }
+
+  function getOrCreateRecaptchaVerifier(containerId: string): RecaptchaVerifier {
+    clearRecaptchaVerifier();
+    const verifier = new RecaptchaVerifier(auth, containerId, { size: 'invisible' });
+    recaptchaVerifierRef.current = verifier;
+    return verifier;
+  }
+
+  async function syncVerifiedPhoneBackend(user: User): Promise<void> {
+    try {
+      const token = await user.getIdToken(true);
+      await fetch('/api/auth/sync-phone-verification', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      });
+    } catch {
+      // non-fatal when backend IAM is unconfigured in preview
+    }
+  }
+
+  async function sendPhoneSignInOtp(
+    phoneNumber: string,
+    containerId = 'swas-recaptcha-container',
+    rememberMe = true
+  ): Promise<boolean> {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      const normalized = normalizeE164Phone(phoneNumber);
+      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+      const verifier = getOrCreateRecaptchaVerifier(containerId);
+      const confirmation = await signInWithPhoneNumber(auth, normalized, verifier);
+      phoneConfirmationRef.current = confirmation;
+      return true;
+    } catch (err) {
+      clearRecaptchaVerifier();
+      setAuthError(friendlyAuthError(err, 'phone'));
+      return false;
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function confirmPhoneSignInOtp(code: string): Promise<boolean> {
+    if (!phoneConfirmationRef.current) {
+      setAuthError('Request an SMS verification code first.');
+      return false;
+    }
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      const trimmed = code.trim();
+      if (!/^\d{4,8}$/.test(trimmed)) {
+        throw new Error('Enter the 6-digit SMS code sent to your phone.');
+      }
+      const cred = await phoneConfirmationRef.current.confirm(trimmed);
+      phoneConfirmationRef.current = null;
+      clearRecaptchaVerifier();
+      await syncVerifiedPhoneBackend(cred.user);
+      return true;
+    } catch (err) {
+      setAuthError(friendlyAuthError(err, 'phone'));
+      return false;
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function sendPhoneLinkOtp(
+    phoneNumber: string,
+    containerId = 'swas-security-recaptcha'
+  ): Promise<void> {
+    if (!auth.currentUser) {
+      throw new Error('Sign in before verifying a phone number.');
+    }
+    try {
+      const normalized = normalizeE164Phone(phoneNumber);
+      const verifier = getOrCreateRecaptchaVerifier(containerId);
+      const confirmation = await linkWithPhoneNumber(auth.currentUser, normalized, verifier);
+      phoneConfirmationRef.current = confirmation;
+    } catch (err) {
+      clearRecaptchaVerifier();
+      throw new Error(friendlyAuthError(err, 'phone'));
+    }
+  }
+
+  async function confirmPhoneLinkOtp(code: string): Promise<string> {
+    if (!auth.currentUser || !phoneConfirmationRef.current) {
+      throw new Error('Request an SMS verification code first.');
+    }
+    try {
+      const trimmed = code.trim();
+      if (!/^\d{4,8}$/.test(trimmed)) {
+        throw new Error('Enter the 6-digit SMS verification code.');
+      }
+      const cred = await phoneConfirmationRef.current.confirm(trimmed);
+      phoneConfirmationRef.current = null;
+      clearRecaptchaVerifier();
+      await cred.user.reload();
+      await syncVerifiedPhoneBackend(cred.user);
+      setFirebaseUser(auth.currentUser);
+      await loadSessionContextForUser(cred.user);
+      await pushNotification({
+        userId: cred.user.uid,
+        actorId: cred.user.uid,
+        type: 'security_alert',
+        title: 'Phone Number Verified',
+        body: `Your phone number (${cred.user.phoneNumber || 'verified'}) is now linked and verified.`,
+        linkRoute: 'security',
+      });
+      return cred.user.phoneNumber || '';
+    } catch (err) {
+      throw new Error(friendlyAuthError(err, 'phone'));
+    }
+  }
+
   async function resetPassword(email: string): Promise<boolean> {
     setSigningIn(true);
     setAuthError(null);
     try {
-      await sendPasswordResetEmail(auth, email.trim());
+      await requestAntiEnumerationPasswordReset(email);
       return true;
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
-        setEmailAuthUnavailable(true);
-      }
-      setAuthError(friendlyAuthError(err, 'email'));
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to process password reset request. Please wait a moment and try again.'
+      );
       return false;
     } finally {
       setSigningIn(false);
@@ -591,6 +975,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           clearPendingOnboarding();
         }
         await syncVerificationStateBackend(refreshed).catch(() => {});
+        await loadSessionContextForUser(refreshed);
         return true;
       }
     }
@@ -605,12 +990,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await provisionAccountDocsWithFallback(firebaseUser, onboarding);
     clearPendingOnboarding();
     if (firebaseUser.email) {
-      void dispatchPlatformEmail({
-        user: firebaseUser,
-        surface: 'website',
-        category: onboarding.role === 'client' ? 'client_registration' : 'worker_registration',
-        recipientEmail: firebaseUser.email,
-        bodyText: `Welcome to SWAS TASKS! Your ${onboarding.role} workspace registration is recorded and queued for administrator verification.`,
+      void triggerServerEmailEvent(firebaseUser, 'account_registered', undefined, {
+        role: onboarding.role,
       });
     }
   }
@@ -629,6 +1010,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         userPrivate,
         publicProfile,
         isSuperAdmin,
+        sessionContext,
+        staffProfile,
+        authorizedWorkspaces,
+        activeWorkspace,
+        defaultPortal,
+        restrictionReason,
+        switchWorkspace,
+        refreshSessionContext,
         profileLoaded,
         needsOnboarding,
         authReady,
@@ -642,7 +1031,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         completePendingGoogleLink,
         linkGoogleToCurrentUser,
         registerWithEmail,
+        registerStaffAccountWithEmail,
         loginWithEmail,
+        sendPhoneSignInOtp,
+        confirmPhoneSignInOtp,
+        sendPhoneLinkOtp,
+        confirmPhoneLinkOtp,
+        resetPhoneAuthChallenge,
         resetPassword,
         changeAccountPassword,
         reauthenticateCurrentUser,

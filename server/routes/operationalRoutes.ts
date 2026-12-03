@@ -9,12 +9,21 @@ import {
 } from '../lib/firebaseAdmin';
 import { sendOperationalEmailBestEffort } from '../lib/emailDispatch';
 import { getAutoApprovalConfig, runScheduledMaintenanceSweep } from '../cron/reviewEngine';
+import {
+  actorCanAccessDepartment,
+  requireControlOrDepartment,
+  resolveActorContext,
+  type ActorContext,
+  type DepartmentId,
+  type StaffPermissionAction,
+} from '../lib/departments';
 
-const DEFAULT_SUPER_ADMIN_EMAIL = 'lovewaithaka8@gmail.com';
+const DEFAULT_SUPER_ADMIN_EMAIL = 'sswastasksorg@gmail.com';
 
 interface OpRequest extends Request {
   authToken?: DecodedIdToken;
   userDoc?: Record<string, unknown>;
+  actor?: ActorContext;
 }
 
 function makeId(prefix: string): string {
@@ -36,9 +45,40 @@ async function isTrustedAdmin(decoded?: DecodedIdToken): Promise<boolean> {
   if (!decoded?.uid || decoded.email_verified !== true) return false;
   try {
     const adminSnap = await adminDb.collection('admins').doc(decoded.uid).get();
-    return adminSnap.exists;
+    if (!adminSnap.exists) return false;
+    const adminData = (adminSnap.data() || {}) as Record<string, unknown>;
+    return adminData.enabled !== false;
   } catch {
     return false;
+  }
+}
+
+async function getRegistrationGovernance(): Promise<{
+  requireAdminApproval: boolean;
+  allowWorkerSignup: boolean;
+  allowClientSignup: boolean;
+}> {
+  try {
+    const snap = await adminDb.collection('platformSettings').doc('global').get();
+    if (!snap.exists) {
+      return {
+        requireAdminApproval: true,
+        allowWorkerSignup: true,
+        allowClientSignup: true,
+      };
+    }
+    const reg = (snap.data()?.registrationSettings || {}) as Record<string, unknown>;
+    return {
+      requireAdminApproval: reg.requireAdminApproval !== false,
+      allowWorkerSignup: reg.allowWorkerSignup !== false,
+      allowClientSignup: reg.allowClientSignup !== false,
+    };
+  } catch {
+    return {
+      requireAdminApproval: true,
+      allowWorkerSignup: true,
+      allowClientSignup: true,
+    };
   }
 }
 
@@ -98,6 +138,32 @@ async function requireAdmin(req: OpRequest, res: Response, next: NextFunction) {
   });
 }
 
+function requireAnyDepartment(
+  depts: DepartmentId[],
+  action: StaffPermissionAction = 'view'
+) {
+  return async (req: OpRequest, res: Response, next: NextFunction) => {
+    await requireVerified(req, res, async () => {
+      try {
+        const actor = await resolveActorContext(req.authToken!);
+        req.actor = actor;
+        const allowed =
+          actor.isSuperAdmin ||
+          depts.some((dept) => actorCanAccessDepartment(actor, dept, action));
+        if (!allowed) {
+          res.status(403).json({
+            error: `Requires Super Admin or active department authorization (${depts.join(' / ')} · ${action}).`,
+          });
+          return;
+        }
+        next();
+      } catch (err) {
+        handleRouteError(res, err, 'Failed to verify department permissions.');
+      }
+    });
+  };
+}
+
 async function requireActiveUser(req: OpRequest, res: Response, next: NextFunction) {
   await requireVerified(req, res, async () => {
     try {
@@ -144,10 +210,14 @@ function toCsv(headers: string[], rows: Record<string, unknown>[]): string {
 
 export function registerOperationalRoutes(app: Express) {
   // 1. Firebase Health & Diagnostics
-  app.get('/api/admin/firebase/health', requireAdmin, async (_req: OpRequest, res: Response) => {
-    const health = await checkAdminFirestoreHealth();
-    res.json(health);
-  });
+  app.get(
+    '/api/admin/firebase/health',
+    requireAnyDepartment(['platform_settings', 'activity_logs'], 'view'),
+    async (_req: OpRequest, res: Response) => {
+      const health = await checkAdminFirestoreHealth();
+      res.json(health);
+    }
+  );
 
   // 2. Registration Profile + Atomic Username Reservation + Application Queue
   app.post('/api/auth/register-profile', requireAuth, async (req: OpRequest, res: Response) => {
@@ -188,12 +258,27 @@ export function registerOperationalRoutes(app: Express) {
       }
 
       const nowMs = Date.now();
-      const adminUser = await isTrustedAdmin(req.authToken);
+      const [adminUser, regGov] = await Promise.all([
+        isTrustedAdmin(req.authToken),
+        getRegistrationGovernance(),
+      ]);
+      if (!adminUser) {
+        if (role === 'client' && !regGov.allowClientSignup) {
+          res.status(403).json({ error: 'Client registrations are currently paused by platform governance.' });
+          return;
+        }
+        if (role === 'worker' && !regGov.allowWorkerSignup) {
+          res.status(403).json({ error: 'Worker registrations are currently paused by platform governance.' });
+          return;
+        }
+      }
       const initialStatus = adminUser
         ? 'ACTIVE'
-        : emailVerified
-          ? 'PENDING_ADMIN_APPROVAL'
-          : 'EMAIL_VERIFICATION_PENDING';
+        : !emailVerified
+          ? 'EMAIL_VERIFICATION_PENDING'
+          : regGov.requireAdminApproval
+            ? 'PENDING_ADMIN_APPROVAL'
+            : 'ACTIVE';
 
       const myRefCode = `SWAS${uid.slice(0, 6).toUpperCase()}`;
 
@@ -223,12 +308,14 @@ export function registerOperationalRoutes(app: Express) {
           accountStatus: initialStatus,
           statusReason: adminUser
             ? 'Super Administrator'
-            : emailVerified
-              ? 'Email verified; awaiting administrator approval.'
-              : 'Email verification required before administrator review.',
+            : !emailVerified
+              ? 'Email verification required before activation.'
+              : initialStatus === 'ACTIVE'
+                ? 'Email verified; account activated automatically.'
+                : 'Email verified; awaiting administrator approval.',
           emailVerified,
-          phone,
-          phoneVerified: false,
+          phone: phone || String(req.authToken!.phone_number || '').trim().slice(0, 24),
+          phoneVerified: Boolean(req.authToken!.phone_number),
           country,
           preferredCurrency: country === 'KE' ? 'KES' : 'USD',
           referralCode: myRefCode,
@@ -315,11 +402,17 @@ export function registerOperationalRoutes(app: Express) {
       };
       let nextStatus = curStatus;
       if (curStatus === 'REGISTERED' || curStatus === 'EMAIL_VERIFICATION_PENDING') {
-        nextStatus = (await isTrustedAdmin(req.authToken)) ? 'ACTIVE' : 'PENDING_ADMIN_APPROVAL';
+        const [adminUser, regGov] = await Promise.all([
+          isTrustedAdmin(req.authToken),
+          getRegistrationGovernance(),
+        ]);
+        nextStatus =
+          adminUser || !regGov.requireAdminApproval ? 'ACTIVE' : 'PENDING_ADMIN_APPROVAL';
         updates.accountStatus = nextStatus;
-        updates.statusReason =
-          nextStatus === 'ACTIVE'
-            ? 'Verified Administrator'
+        updates.statusReason = adminUser
+          ? 'Verified Administrator'
+          : nextStatus === 'ACTIVE'
+            ? 'Email verified; account activated automatically.'
             : 'Email verified; queued for administrator approval.';
       }
       await userRef.update(updates);
@@ -340,8 +433,58 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
+  app.post('/api/auth/sync-phone-verification', requireAuth, async (req: OpRequest, res: Response) => {
+    try {
+      const uid = req.authToken!.uid;
+      const verifiedPhone = String(req.authToken!.phone_number || '').trim().slice(0, 24);
+      if (!verifiedPhone) {
+        res.status(400).json({
+          error: 'No Firebase-verified phone number is attached to your active session token yet.',
+        });
+        return;
+      }
+      const nowMs = Date.now();
+      const userRef = adminDb.collection('users').doc(uid);
+      const userSnap = await userRef.get();
+      if (userSnap.exists) {
+        await userRef.set(
+          {
+            phone: verifiedPhone,
+            phoneVerified: true,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+      const staffRef = adminDb.collection('staffMembers').doc(uid);
+      const staffSnap = await staffRef.get();
+      if (staffSnap.exists) {
+        await staffRef.set(
+          {
+            phone: verifiedPhone,
+            updatedAtMs: nowMs,
+          },
+          { merge: true }
+        );
+      }
+      await adminDb.collection('securityEvents').doc(makeId('sec')).set({
+        userId: uid,
+        eventType: 'PHONE_VERIFIED',
+        severity: 'info',
+        description: `Verified phone number (${verifiedPhone}) via Firebase SMS OTP.`,
+        createdAtMs: nowMs,
+      });
+      res.json({ ok: true, phone: verifiedPhone, phoneVerified: true });
+    } catch (err) {
+      handleRouteError(res, err, 'Failed to sync verified phone number.');
+    }
+  });
+
   // 3. Admin Users & Account Approval Workflow
-  app.get('/api/admin/users', requireAdmin, async (_req: OpRequest, res: Response) => {
+  app.get(
+    '/api/admin/users',
+    requireAnyDepartment(['user_management', 'client_management'], 'view'),
+    async (_req: OpRequest, res: Response) => {
     try {
       const [usersSnap, appsSnap, walletsSnap] = await Promise.all([
         adminDb.collection('users').get(),
@@ -357,7 +500,10 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
-  app.post('/api/admin/users/:uid/status', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.post(
+    '/api/admin/users/:uid/status',
+    requireAnyDepartment(['user_management', 'client_management'], 'edit'),
+    async (req: OpRequest, res: Response) => {
     try {
       const targetUid = String(req.params.uid || '').trim();
       const body = (req.body || {}) as {
@@ -456,9 +602,22 @@ export function registerOperationalRoutes(app: Express) {
       if (targetEmail) {
         void sendOperationalEmailBestEffort({
           to: targetEmail,
+          recipientUid: targetUid,
+          recipientName: targetName,
+          templateId: 'account_status',
+          eventType: `account_status_${nextStatus.toLowerCase()}`,
+          actorId: adminUid,
           subject: `[SWAS TASKS] Account Status Update: ${nextStatus.replace(/_/g, ' ')}`,
           categoryLabel: 'Account Verification & Activation',
-          bodyText: `Hello ${targetName},\n\nYour SWAS TASKS account status has been updated to ${nextStatus}.\nNote: ${reason || 'Your account is now active and approved for workspace participation.'}`,
+          bodyText: `Your SWAS TASKS account status has been updated to ${nextStatus}.\n\n${reason || 'Your account review has been completed by our administration team.'}`,
+          details: [
+            { label: 'Account Status', value: nextStatus },
+            { label: 'Account Email', value: targetEmail },
+          ],
+          ctaLabel: 'Open SWAS TASKS Login',
+          ctaUrl: '/?page=login',
+          relatedEntityType: 'user',
+          relatedEntityId: targetUid,
         });
       }
 
@@ -469,7 +628,7 @@ export function registerOperationalRoutes(app: Express) {
   });
 
   // 4. Configurable Task Categories CRUD
-  app.post('/api/admin/categories', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.post('/api/admin/categories', requireControlOrDepartment('task_monitoring', 'edit'), async (req: OpRequest, res: Response) => {
     try {
       const body = (req.body || {}) as {
         id?: string;
@@ -523,7 +682,7 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
-  app.delete('/api/admin/categories/:categoryId', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.delete('/api/admin/categories/:categoryId', requireControlOrDepartment('task_monitoring', 'edit'), async (req: OpRequest, res: Response) => {
     try {
       const categoryId = String(req.params.categoryId || '').trim();
       const tasksInCat = await adminDb
@@ -545,7 +704,7 @@ export function registerOperationalRoutes(app: Express) {
   });
 
   // 5. External Task Sources (GWENO HUB & Authorized Partners) + Import
-  app.post('/api/admin/task-sources', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.post('/api/admin/task-sources', requireControlOrDepartment('task_monitoring', 'edit'), async (req: OpRequest, res: Response) => {
     try {
       const body = (req.body || {}) as {
         id?: string;
@@ -595,7 +754,7 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
-  app.post('/api/admin/task-sources/import', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.post('/api/admin/task-sources/import', requireControlOrDepartment('task_monitoring', 'create'), async (req: OpRequest, res: Response) => {
     try {
       const body = (req.body || {}) as {
         sourceId?: string;
@@ -738,7 +897,7 @@ export function registerOperationalRoutes(app: Express) {
   });
 
   // 6. Admin Operational Task CRUD & Lifecycle Management
-  app.post('/api/admin/tasks', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.post('/api/admin/tasks', requireControlOrDepartment('task_monitoring', 'create'), async (req: OpRequest, res: Response) => {
     try {
       const body = (req.body || {}) as Record<string, unknown>;
       const title = String(body.title || '').trim().slice(0, 120);
@@ -825,7 +984,7 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
-  app.patch('/api/admin/tasks/:taskId', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.patch('/api/admin/tasks/:taskId', requireControlOrDepartment('task_monitoring', 'edit'), async (req: OpRequest, res: Response) => {
     try {
       const taskId = String(req.params.taskId || '').trim();
       const body = (req.body || {}) as Record<string, unknown>;
@@ -1208,7 +1367,7 @@ export function registerOperationalRoutes(app: Express) {
   });
 
   // 8. Admin Submission Review Centre Actions (Approve, Reject, Correction, Hold, Release Hold)
-  app.post('/api/admin/submissions/:submissionId/review', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.post('/api/admin/submissions/:submissionId/review', requireControlOrDepartment('bids_assignments', 'edit'), async (req: OpRequest, res: Response) => {
     try {
       const submissionId = String(req.params.submissionId || '').trim();
       const body = (req.body || {}) as {
@@ -1219,8 +1378,11 @@ export function registerOperationalRoutes(app: Express) {
       const action = body.action;
       const reason = String(body.reason || '').trim().slice(0, 500);
       const internalNote = String(body.internalNote || '').trim().slice(0, 500);
-      if (!action) {
-        res.status(400).json({ error: 'Review action is required.' });
+      if (
+        !action ||
+        !['approve', 'reject', 'request_correction', 'hold', 'release_hold'].includes(action)
+      ) {
+        res.status(400).json({ error: 'Valid review action is required.' });
         return;
       }
       if ((action === 'reject' || action === 'request_correction' || action === 'hold') && reason.length < 3) {
@@ -1237,6 +1399,7 @@ export function registerOperationalRoutes(app: Express) {
         const subSnap = await tx.get(subRef);
         if (!subSnap.exists) throw new Error('Submission not found.');
         const sub = subSnap.data()!;
+        const subStatus = String(sub.status || '');
         const userId = String(sub.userId);
         const version = Number(sub.version || 1);
         const timerRef = adminDb.collection('taskApprovalTimers').doc(`timer_${submissionId}_v${version}`);
@@ -1249,10 +1412,20 @@ export function registerOperationalRoutes(app: Express) {
         const reservedBefore = Number(w.reservedWithdrawalFunds ?? 0);
         const totalEarnedBefore = Number(w.totalEarned ?? 0);
         const rewardKes = Number(sub.rewardKes || 0);
+        const reviewableStatuses = [
+          'SUBMITTED',
+          'UNDER_REVIEW',
+          'RESUBMITTED',
+          'ON_HOLD',
+          'CORRECTION_REQUESTED',
+        ];
 
         if (action === 'approve') {
-          if (sub.status === 'APPROVED' || sub.status === 'AUTO_APPROVED') {
+          if (subStatus === 'APPROVED' || subStatus === 'AUTO_APPROVED') {
             throw new Error('Submission is already approved.');
+          }
+          if (!reviewableStatuses.includes(subStatus)) {
+            throw new Error(`Submission cannot be approved from status "${subStatus}".`);
           }
           const idemKey = `admin_${submissionId}`;
           const existingAuto = await tx.get(adminDb.collection('walletLedger').doc(`auto_${submissionId}`));
@@ -1373,6 +1546,9 @@ export function registerOperationalRoutes(app: Express) {
             bodyText: `Your submission for "${sub.taskTitle}" was approved by SWAS TASKS Review Team and KES ${rewardKes} is now available in your wallet.`,
           };
         } else if (action === 'reject') {
+          if (!reviewableStatuses.includes(subStatus)) {
+            throw new Error(`Submission cannot be rejected from status "${subStatus}".`);
+          }
           const pendingAfter = Math.max(0, Math.round((pendingBefore - rewardKes) * 100) / 100);
           tx.set(
             walletRef,
@@ -1426,6 +1602,9 @@ export function registerOperationalRoutes(app: Express) {
             bodyText: `Your submission for "${sub.taskTitle}" was not approved.\nReason: ${reason}`,
           };
         } else if (action === 'request_correction') {
+          if (!['SUBMITTED', 'UNDER_REVIEW', 'RESUBMITTED', 'ON_HOLD'].includes(subStatus)) {
+            throw new Error(`Correction cannot be requested from status "${subStatus}".`);
+          }
           tx.update(subRef, {
             status: 'CORRECTION_REQUESTED',
             onHold: false,
@@ -1477,6 +1656,9 @@ export function registerOperationalRoutes(app: Express) {
             bodyText: `Corrections have been requested on your submission for "${sub.taskTitle}".\nNotes: ${reason}\n\nPlease resubmit updated work in your SWAS TASKS workspace.`,
           };
         } else if (action === 'hold') {
+          if (!['SUBMITTED', 'UNDER_REVIEW', 'RESUBMITTED'].includes(subStatus) || sub.onHold) {
+            throw new Error(`Submission cannot be placed on hold from status "${subStatus}".`);
+          }
           tx.update(subRef, {
             status: 'ON_HOLD',
             onHold: true,
@@ -1499,6 +1681,9 @@ export function registerOperationalRoutes(app: Express) {
             createdAtMs: nowMs,
           });
         } else if (action === 'release_hold') {
+          if (!sub.onHold && subStatus !== 'ON_HOLD') {
+            throw new Error('Submission is not currently on hold.');
+          }
           const freshDeadline = nowMs + Number(sub.reviewWindowMinutes || 90) * 60 * 1000;
           tx.update(subRef, {
             status: 'UNDER_REVIEW',
@@ -1538,9 +1723,17 @@ export function registerOperationalRoutes(app: Express) {
       if (emailNotice?.to) {
         void sendOperationalEmailBestEffort({
           to: emailNotice.to,
+          templateId: action === 'approve' ? 'wallet_transaction' : 'task_notification',
+          eventType: `submission_review_${action}`,
+          actorId: adminUid,
+          channel: action === 'approve' ? 'payments' : 'mandatory',
           subject: emailNotice.subject,
-          categoryLabel: 'Submission Review Update',
+          categoryLabel: action === 'approve' ? 'Wallet & Review Confirmation' : 'Submission Review Update',
           bodyText: emailNotice.bodyText,
+          ctaLabel: action === 'approve' ? 'Open My Wallet' : 'Open Operational Tasks',
+          ctaUrl: action === 'approve' ? '/?page=wallet' : '/?page=operational-tasks',
+          relatedEntityType: 'submission',
+          relatedEntityId: submissionId,
         });
       }
 
@@ -1551,7 +1744,10 @@ export function registerOperationalRoutes(app: Express) {
   });
 
   // 9. Auto-Approval Settings & Cron Trigger
-  app.put('/api/admin/settings/auto-approval', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.put(
+    '/api/admin/settings/auto-approval',
+    requireAnyDepartment(['bids_assignments', 'platform_settings'], 'edit'),
+    async (req: OpRequest, res: Response) => {
     try {
       const body = (req.body || {}) as Record<string, unknown>;
       const nowMs = Date.now();
@@ -1596,7 +1792,8 @@ export function registerOperationalRoutes(app: Express) {
       if (authHeader.startsWith('Bearer ')) {
         try {
           const decoded = await adminAuth.verifyIdToken(authHeader.slice(7).trim());
-          if (await isTrustedAdmin(decoded)) {
+          const actor = await resolveActorContext(decoded);
+          if (actor.isSuperAdmin || actorCanAccessDepartment(actor, 'bids_assignments', 'edit')) {
             authorized = true;
             triggerSource = 'manual_admin';
           }
@@ -1752,6 +1949,25 @@ export function registerOperationalRoutes(app: Express) {
         });
       });
 
+      void sendOperationalEmailBestEffort({
+        recipientUid: uid,
+        templateId: 'withdrawal_update',
+        eventType: 'withdrawal_requested',
+        actorId: uid,
+        subject: `[SWAS TASKS] Withdrawal Request Logged (${reference})`,
+        categoryLabel: 'Withdrawal Request Submitted',
+        bodyText: `Your withdrawal request (${reference}) has been submitted and reserved from your available balance while awaiting Finance verification.`,
+        details: [
+          { label: 'Reference', value: reference },
+          { label: 'Status', value: 'PENDING_ADMIN_APPROVAL' },
+        ],
+        ctaLabel: 'Track Withdrawal',
+        ctaUrl: '/?page=withdrawals',
+        dedupeKey: `wd_req:${withdrawalId}`,
+        relatedEntityType: 'withdrawal',
+        relatedEntityId: withdrawalId,
+      });
+
       res.json({ ok: true, withdrawalId, reference, status: 'PENDING_ADMIN_APPROVAL' });
     } catch (err) {
       handleRouteError(res, err, 'Unable to submit withdrawal request.');
@@ -1834,19 +2050,22 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
-  app.post('/api/admin/withdrawals/:withdrawalId/review', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.post('/api/admin/withdrawals/:withdrawalId/review', requireControlOrDepartment('finance_control', 'approve'), async (req: OpRequest, res: Response) => {
     try {
       const withdrawalId = String(req.params.withdrawalId || '').trim();
       const body = (req.body || {}) as {
-        action?: 'approve_for_payment' | 'mark_processing' | 'mark_paid' | 'reject' | 'hold';
+        action?: 'approve_for_payment' | 'mark_processing' | 'mark_paid' | 'reject' | 'hold' | 'requeue';
         providerReference?: string;
         txHash?: string;
         reviewNotes?: string;
         rejectionReason?: string;
       };
       const action = body.action;
-      if (!action) {
-        res.status(400).json({ error: 'Withdrawal review action is required.' });
+      if (
+        !action ||
+        !['approve_for_payment', 'mark_processing', 'mark_paid', 'reject', 'hold', 'requeue'].includes(action)
+      ) {
+        res.status(400).json({ error: 'Valid withdrawal review action is required.' });
         return;
       }
       if (action === 'mark_paid' && !String(body.providerReference || body.txHash || '').trim()) {
@@ -1866,11 +2085,27 @@ export function registerOperationalRoutes(app: Express) {
         const wdSnap = await tx.get(wdRef);
         if (!wdSnap.exists) throw new Error('Withdrawal request not found.');
         const wd = wdSnap.data()!;
+        const wdStatus = String(wd.status || '');
+        const terminalStatuses = ['PAID', 'paid', 'REJECTED', 'rejected', 'CANCELLED', 'cancelled'];
+        if (terminalStatuses.includes(wdStatus)) {
+          throw new Error(`Withdrawal is already finalized (${wdStatus}) and cannot be modified.`);
+        }
+        if (wdStatus === 'failed' && action !== 'requeue' && action !== 'reject') {
+          throw new Error('Failed withdrawals must be re-queued or rejected before continuing.');
+        }
+        if (action === 'requeue' && wdStatus !== 'failed' && wdStatus !== 'ON_HOLD') {
+          throw new Error('Only failed or held withdrawals can be re-queued.');
+        }
+
         const userId = String(wd.userId);
         const currency = String(wd.currency || 'KES').toUpperCase();
         const amount = Number(wd.amountKes || 0);
         const walletRef = adminDb.collection('wallets').doc(userId);
         const walletSnap = await tx.get(walletRef);
+        const resLedgerSnap = await tx.get(adminDb.collection('walletLedger').doc(`wdres_${withdrawalId}`));
+        const wdTxSnap = await tx.get(
+          adminDb.collection('transactions').where('withdrawalId', '==', withdrawalId)
+        );
         const w = walletSnap.exists ? walletSnap.data()! : {};
         const balances = { ...(w.balancesByCurrency || {}) } as Record<string, number>;
         const availBefore =
@@ -1879,8 +2114,16 @@ export function registerOperationalRoutes(app: Express) {
             : Number(balances[currency] ?? 0);
         const reservedBefore = Number(w.reservedWithdrawalFunds ?? 0);
         const totalWithdrawnBefore = Number(w.totalWithdrawn ?? 0);
+        const hasReservedFunds = resLedgerSnap.exists;
 
-        if (action === 'approve_for_payment') {
+        if (action === 'requeue') {
+          tx.update(wdRef, {
+            status: 'PENDING_ADMIN_APPROVAL',
+            providerStatus: 'PENDING_ADMIN_APPROVAL',
+            reviewNotes: String(body.reviewNotes || 'Re-queued for retry review').slice(0, 400),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        } else if (action === 'approve_for_payment') {
           tx.update(wdRef, {
             status: 'APPROVED_FOR_PAYMENT',
             providerStatus: 'APPROVED_FOR_PAYMENT',
@@ -1926,7 +2169,7 @@ export function registerOperationalRoutes(app: Express) {
           if (paidCheck.exists) throw new Error('Withdrawal has already been marked paid.');
 
           const reservedAfter =
-            currency === 'KES'
+            hasReservedFunds && currency === 'KES'
               ? Math.max(0, Math.round((reservedBefore - amount) * 100) / 100)
               : reservedBefore;
           const totalWithdrawnAfter =
@@ -1934,17 +2177,21 @@ export function registerOperationalRoutes(app: Express) {
               ? Math.round((totalWithdrawnBefore + amount) * 100) / 100
               : totalWithdrawnBefore;
 
-          tx.update(walletRef, {
-            reservedWithdrawalFunds: reservedAfter,
-            totalWithdrawn: totalWithdrawnAfter,
-            updatedAt: FieldValue.serverTimestamp(),
-          });
+          if (walletSnap.exists) {
+            tx.update(walletRef, {
+              reservedWithdrawalFunds: reservedAfter,
+              totalWithdrawn: totalWithdrawnAfter,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+          const provRef = String(body.providerReference || '').trim().slice(0, 128);
+          const txHashVal = String(body.txHash || '').trim().slice(0, 160);
           tx.update(wdRef, {
             status: 'PAID',
             providerStatus: 'PAID',
             paidBy: adminUid,
-            providerReference: String(body.providerReference || '').slice(0, 128),
-            txHash: String(body.txHash || '').slice(0, 160),
+            providerReference: provRef,
+            txHash: txHashVal,
             reviewNotes: String(body.reviewNotes || 'Paid and settled').slice(0, 400),
             updatedAt: FieldValue.serverTimestamp(),
           });
@@ -1963,29 +2210,41 @@ export function registerOperationalRoutes(app: Express) {
             referenceId: withdrawalId,
             referenceType: 'withdrawal',
             actorId: adminUid,
-            note: `Paid withdrawal ${wd.reference || withdrawalId}. Ref: ${body.providerReference || body.txHash}`,
+            note: `Paid withdrawal ${wd.reference || withdrawalId}. Ref: ${provRef || txHashVal}`,
             createdAtMs: nowMs,
           });
+          for (const txDoc of wdTxSnap.docs) {
+            tx.update(txDoc.ref, {
+              status: 'verified_settled',
+              providerReference: provRef || txHashVal,
+              auditNote: String(body.reviewNotes || `Paid (${provRef || txHashVal})`).slice(0, 300),
+            });
+          }
         } else if (action === 'reject') {
           const idemKey = `wdrel_${withdrawalId}`;
           const relCheck = await tx.get(adminDb.collection('walletLedger').doc(idemKey));
           if (relCheck.exists) throw new Error('Withdrawal rejection release already processed.');
 
           const reason = String(body.rejectionReason || body.reviewNotes || '').slice(0, 400);
-          const availAfter = Math.round((availBefore + amount) * 100) / 100;
+          const availAfter = hasReservedFunds
+            ? Math.round((availBefore + amount) * 100) / 100
+            : availBefore;
           const reservedAfter =
-            currency === 'KES'
+            hasReservedFunds && currency === 'KES'
               ? Math.max(0, Math.round((reservedBefore - amount) * 100) / 100)
               : reservedBefore;
-          balances[currency] = availAfter;
 
-          tx.update(walletRef, {
-            availableKes: currency === 'KES' ? availAfter : Number(w.availableKes ?? 0),
-            availableBalance: currency === 'KES' ? availAfter : Number(w.availableBalance ?? w.availableKes ?? 0),
-            reservedWithdrawalFunds: reservedAfter,
-            balancesByCurrency: balances,
-            updatedAt: FieldValue.serverTimestamp(),
-          });
+          if (hasReservedFunds && walletSnap.exists) {
+            balances[currency] = availAfter;
+            tx.update(walletRef, {
+              availableKes: currency === 'KES' ? availAfter : Number(w.availableKes ?? 0),
+              availableBalance: currency === 'KES' ? availAfter : Number(w.availableBalance ?? w.availableKes ?? 0),
+              reservedWithdrawalFunds: reservedAfter,
+              balancesByCurrency: balances,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+
           tx.update(wdRef, {
             status: 'REJECTED',
             providerStatus: 'REJECTED',
@@ -1997,7 +2256,7 @@ export function registerOperationalRoutes(app: Express) {
             idempotencyKey: idemKey,
             userId,
             type: 'WITHDRAWAL_RELEASE',
-            amount,
+            amount: hasReservedFunds ? amount : 0,
             currency,
             balanceBefore: availBefore,
             balanceAfter: availAfter,
@@ -2008,9 +2267,17 @@ export function registerOperationalRoutes(app: Express) {
             referenceId: withdrawalId,
             referenceType: 'withdrawal',
             actorId: adminUid,
-            note: `Withdrawal rejected (${reason}); reserved funds released back to available balance.`,
+            note: hasReservedFunds
+              ? `Withdrawal rejected (${reason}); reserved funds released back to available balance.`
+              : `External API withdrawal rejected (${reason}); no local wallet reservation existed.`,
             createdAtMs: nowMs,
           });
+          for (const txDoc of wdTxSnap.docs) {
+            tx.update(txDoc.ref, {
+              status: 'verified_settled',
+              auditNote: `Rejected (${reason}); funds released`,
+            });
+          }
         }
 
         tx.set(adminDb.collection('auditLogs').doc(makeId('aud')), {
@@ -2025,7 +2292,7 @@ export function registerOperationalRoutes(app: Express) {
 
         return {
           userId,
-          status: action.toUpperCase(),
+          status: action === 'requeue' ? 'PENDING_ADMIN_APPROVAL' : action.toUpperCase(),
           amount,
           currency,
           reason: String(body.rejectionReason || body.reviewNotes || ''),
@@ -2048,9 +2315,22 @@ export function registerOperationalRoutes(app: Express) {
         if (uEmail) {
           void sendOperationalEmailBestEffort({
             to: uEmail,
-            subject: `[SWAS TASKS] Withdrawal Update (${notifyUser.currency} ${notifyUser.amount})`,
+            recipientUid: notifyUser.userId,
+            templateId: 'withdrawal_update',
+            eventType: `withdrawal_${notifyUser.status.toLowerCase()}`,
+            actorId: adminUid,
+            subject: `[SWAS TASKS] Withdrawal Update: ${notifyUser.status} (${notifyUser.currency} ${notifyUser.amount})`,
             categoryLabel: 'Withdrawal Status Update',
-            bodyText: `Your withdrawal of ${notifyUser.currency} ${notifyUser.amount} is now ${notifyUser.status}.\n${notifyUser.reason}`,
+            bodyText: `Your withdrawal of ${notifyUser.currency} ${notifyUser.amount} is now ${notifyUser.status}.\n\n${notifyUser.reason || 'Sign in to view your withdrawal status and receipt.'}`,
+            details: [
+              { label: 'Withdrawal ID', value: withdrawalId },
+              { label: 'Amount', value: `${notifyUser.currency} ${notifyUser.amount}` },
+              { label: 'Status', value: notifyUser.status },
+            ],
+            ctaLabel: 'View Withdrawal Details',
+            ctaUrl: '/?page=withdrawals',
+            relatedEntityType: 'withdrawal',
+            relatedEntityId: withdrawalId,
           });
         }
       }
@@ -2061,8 +2341,154 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
+  app.post('/api/admin/transactions/:txId/settle', requireControlOrDepartment('finance_control', 'approve'), async (req: OpRequest, res: Response) => {
+    try {
+      const txId = String(req.params.txId || '').trim();
+      const body = (req.body || {}) as { providerReference?: string; note?: string };
+      const provRef = String(body.providerReference || '').trim().slice(0, 128);
+      if (provRef.length < 3) {
+        res.status(400).json({ error: 'Provide a verified payment receipt or bank settlement reference.' });
+        return;
+      }
+
+      const adminUid = req.authToken!.uid;
+      const adminEmail = req.authToken!.email || '';
+      const nowMs = Date.now();
+
+      const settledSummary = await adminDb.runTransaction(async (tx) => {
+        const txRef = adminDb.collection('transactions').doc(txId);
+        const txSnap = await tx.get(txRef);
+        if (!txSnap.exists) throw new Error('Transaction record not found.');
+        const cur = txSnap.data()!;
+        if (cur.status === 'verified_settled') {
+          throw new Error('Transaction is already verified and settled.');
+        }
+
+        const userId = String(cur.userId);
+        const currency = String(cur.currency || 'KES').toUpperCase();
+        const amountKes = Number(cur.amountKes || 0);
+        const kind = String(cur.kind || 'earning');
+
+        if (kind === 'earning' || kind === 'adjustment' || kind === 'refund') {
+          const walletRef = adminDb.collection('wallets').doc(userId);
+          const wSnap = await tx.get(walletRef);
+          const w = wSnap.exists ? wSnap.data()! : {};
+          const balances = { ...(w.balancesByCurrency || {}) } as Record<string, number>;
+          const existingBal =
+            currency === 'KES'
+              ? Number(w.availableBalance ?? w.availableKes ?? balances.KES ?? 0)
+              : Number(balances[currency] ?? 0);
+          const nextBal = Math.round((existingBal + amountKes) * 100) / 100;
+          balances[currency] = nextBal;
+          const nextPending =
+            kind === 'earning' && currency === 'KES'
+              ? Math.max(0, Math.round((Number(w.pendingEarnings ?? 0) - amountKes) * 100) / 100)
+              : Number(w.pendingEarnings ?? 0);
+          const totalEarnedAfter =
+            kind === 'earning' && currency === 'KES'
+              ? Math.round((Number(w.totalEarned ?? 0) + amountKes) * 100) / 100
+              : Number(w.totalEarned ?? 0);
+
+          tx.set(
+            walletRef,
+            {
+              userId,
+              currency: String(w.currency || 'KES'),
+              availableKes: currency === 'KES' ? nextBal : Number(w.availableKes ?? 0),
+              availableBalance: currency === 'KES' ? nextBal : Number(w.availableBalance ?? w.availableKes ?? 0),
+              pendingEarnings: nextPending,
+              totalEarned: totalEarnedAfter,
+              balancesByCurrency: balances,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+
+          tx.set(adminDb.collection('walletLedger').doc(`txsettle_${txId}`), {
+            idempotencyKey: `txsettle_${txId}`,
+            userId,
+            type: kind === 'refund' ? 'WITHDRAWAL_RELEASE' : 'TASK_EARNING',
+            amount: amountKes,
+            currency,
+            balanceBefore: existingBal,
+            balanceAfter: nextBal,
+            pendingBefore: Number(w.pendingEarnings ?? 0),
+            pendingAfter: nextPending,
+            reservedBefore: Number(w.reservedWithdrawalFunds ?? 0),
+            reservedAfter: Number(w.reservedWithdrawalFunds ?? 0),
+            referenceId: txId,
+            referenceType: 'transaction',
+            actorId: adminUid,
+            note: `Settled ${kind} transaction ${cur.reference || txId} (Ref: ${provRef})`,
+            createdAtMs: nowMs,
+          });
+        }
+
+        tx.update(txRef, {
+          status: 'verified_settled',
+          provider: 'admin_reconciled',
+          providerReference: provRef,
+          auditNote: String(body.note || `Confirmed by ${adminEmail || adminUid}`).slice(0, 300),
+        });
+
+        tx.set(adminDb.collection('financialAuditLogs').doc(makeId('faud')), {
+          actorId: adminUid,
+          actorEmail: adminEmail,
+          action: 'settle_ledger_transaction',
+          targetType: 'wallet',
+          targetId: userId,
+          currency,
+          amount: amountKes,
+          details: `Settled ${kind} transaction ${cur.reference || txId} with ref ${provRef}.`,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        return { userId, currency, amountKes, reference: String(cur.reference || txId) };
+      });
+
+      await adminDb.collection('notifications').doc(makeId('ntf')).set({
+        userId: settledSummary.userId,
+        actorId: adminUid,
+        type: 'payment_update',
+        title: `Wallet Credited (+${settledSummary.currency} ${settledSummary.amountKes})`,
+        body: `Transaction ${settledSummary.reference} verified and settled into your available balance (Ref: ${provRef}).`,
+        linkRoute: 'wallet',
+        read: false,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      void sendOperationalEmailBestEffort({
+        recipientUid: settledSummary.userId,
+        templateId: 'wallet_transaction',
+        eventType: 'wallet_transaction_settled',
+        actorId: adminUid,
+        channel: 'payments',
+        subject: `[SWAS TASKS] Wallet Credited (+${settledSummary.currency} ${settledSummary.amountKes})`,
+        categoryLabel: 'Wallet Ledger Credit',
+        bodyText: `Transaction ${settledSummary.reference} has been verified and settled into your available SWAS wallet balance.`,
+        details: [
+          { label: 'Amount', value: `${settledSummary.currency} ${settledSummary.amountKes}` },
+          { label: 'Reference', value: settledSummary.reference },
+          { label: 'Provider Ref', value: provRef },
+        ],
+        ctaLabel: 'View SWAS Wallet',
+        ctaUrl: '/?page=wallet',
+        dedupeKey: `tx_settled:${txId}`,
+        relatedEntityType: 'transaction',
+        relatedEntityId: txId,
+      });
+
+      res.json({ ok: true, txId });
+    } catch (err) {
+      handleRouteError(res, err, 'Failed to settle transaction.');
+    }
+  });
+
   // 11. Announcements CRUD
-  app.post('/api/admin/announcements', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.post(
+    '/api/admin/announcements',
+    requireAnyDepartment(['platform_settings', 'user_management', 'client_management'], 'edit'),
+    async (req: OpRequest, res: Response) => {
     try {
       const body = (req.body || {}) as {
         id?: string;
@@ -2100,7 +2526,18 @@ export function registerOperationalRoutes(app: Express) {
   });
 
   // 12. Real Reports & CSV Export
-  app.get('/api/admin/reports/overview', requireAdmin, async (_req: OpRequest, res: Response) => {
+  app.get(
+    '/api/admin/reports/overview',
+    requireAnyDepartment([
+      'user_management',
+      'client_management',
+      'task_monitoring',
+      'bids_assignments',
+      'finance_control',
+      'activity_logs',
+      'platform_settings',
+    ], 'view'),
+    async (_req: OpRequest, res: Response) => {
     try {
       const [usersSnap, tasksSnap, subsSnap, ledgerSnap, wdSnap, auditSnap] = await Promise.all([
         adminDb.collection('users').get(),
@@ -2141,7 +2578,18 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
-  app.get('/api/admin/reports/export', requireAdmin, async (req: OpRequest, res: Response) => {
+  app.get(
+    '/api/admin/reports/export',
+    requireAnyDepartment([
+      'user_management',
+      'client_management',
+      'task_monitoring',
+      'bids_assignments',
+      'finance_control',
+      'activity_logs',
+      'platform_settings',
+    ], 'export'),
+    async (req: OpRequest, res: Response) => {
     try {
       const reportType = String(req.query.type || 'users').trim().toLowerCase();
       const collectionMap: Record<string, { col: string; headers: string[] }> = {
@@ -2181,9 +2629,21 @@ export function registerOperationalRoutes(app: Express) {
           col: 'auditLogs',
           headers: ['id', 'actorId', 'actorEmail', 'action', 'entityType', 'entityId', 'details', 'createdAtMs'],
         },
+        earnings: {
+          col: 'earnings',
+          headers: ['id', 'userId', 'submissionId', 'taskId', 'taskTitle', 'sourceType', 'amountKes', 'decisionType', 'decisionReason', 'createdAtMs'],
+        },
+        audit: {
+          col: 'auditLogs',
+          headers: ['id', 'actorId', 'actorEmail', 'action', 'entityType', 'entityId', 'details', 'createdAtMs'],
+        },
       };
 
-      const target = collectionMap[reportType] || collectionMap.users;
+      const target = collectionMap[reportType];
+      if (!target) {
+        res.status(400).json({ error: `Unsupported report export type "${reportType}".` });
+        return;
+      }
       const snap = await adminDb.collection(target.col).get();
       const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
       const csv = toCsv(target.headers, rows);

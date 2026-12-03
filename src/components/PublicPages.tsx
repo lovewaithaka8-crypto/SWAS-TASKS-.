@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle2, Search, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Eye, EyeOff, Search, ShieldCheck, Smartphone } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatKes, normalizeUsername, validatePhoneNumber, validateUsername } from '../lib/validation';
 import { checkUsernameAvailability } from '../lib/operationalService';
@@ -7,6 +7,7 @@ import {
   TASK_CATEGORIES,
   type AppRoute,
   type MarketplaceTask,
+  type PlatformGlobalSettings,
   type PolicyAcceptanceRecord,
   type PolicyCategory,
   type PolicyDocument,
@@ -41,6 +42,7 @@ interface PublicPagesProps {
   policyRevisions: PolicyRevision[];
   userAcceptances: PolicyAcceptanceRecord[];
   activePolicySlug: string | null;
+  platformSettings?: PlatformGlobalSettings;
   onOpenPolicy: (slug?: string | null) => void;
   onNavigate: (route: AppRoute) => void;
   onSelectTask: (task: MarketplaceTask) => void;
@@ -55,6 +57,7 @@ export function PublicPages({
   policyRevisions,
   userAcceptances,
   activePolicySlug,
+  platformSettings,
   onOpenPolicy,
   onNavigate,
   onSelectTask,
@@ -79,6 +82,7 @@ export function PublicPages({
       <HomeView
         tasks={tasks}
         tasksLoading={tasksLoading}
+        platformSettings={platformSettings}
         onNavigate={onNavigate}
         onStartWithRole={handleStartWithRole}
         onSelectTask={onSelectTask}
@@ -104,13 +108,14 @@ export function PublicPages({
       />
     );
   }
-  if (route === 'contact') return <PublicContactView onNavigate={onNavigate} />;
+  if (route === 'contact') return <PublicContactView onNavigate={onNavigate} platformSettings={platformSettings} />;
   if (route === 'login' || route === 'signup' || route === 'forgot-password') {
     return (
       <AuthView
         mode={route}
         initialRole={preferredSignupRole}
         policies={policies}
+        platformSettings={platformSettings}
         onOpenPolicy={onOpenPolicy}
         onNavigate={onNavigate}
       />
@@ -145,6 +150,7 @@ export function PublicPages({
 function HomeView({
   tasks,
   tasksLoading,
+  platformSettings,
   onNavigate,
   onStartWithRole,
   onSelectTask,
@@ -152,6 +158,7 @@ function HomeView({
 }: {
   tasks: MarketplaceTask[];
   tasksLoading: boolean;
+  platformSettings?: PlatformGlobalSettings;
   onNavigate: (route: AppRoute) => void;
   onStartWithRole: (role: UserRole) => void;
   onSelectTask: (task: MarketplaceTask) => void;
@@ -160,18 +167,36 @@ function HomeView({
   const { firebaseUser, userPrivate } = useAuth();
   const openTasks = tasks.filter((t) => t.status === 'open');
   const featured = openTasks.slice(0, 3);
+  const siteName = (platformSettings?.siteName || 'SWAS TASKS').trim() || 'SWAS TASKS';
+  const tagline = (platformSettings?.tagline || '').trim();
 
   const primaryAction = () => {
     if (!firebaseUser) return onNavigate('tasks');
     return onNavigate(userPrivate?.role === 'client' ? 'post-task' : 'browse-tasks');
   };
 
+  const customHeroBg = (platformSettings?.backgroundUrl || '').trim();
+
   return (
     <div className="max-w-[1160px] mx-auto px-5 pt-8 space-y-14">
-      <section className="swas-hero rounded-[18px] p-7 md:p-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch text-white">
-        <div className="lg:col-span-7 flex flex-col justify-center">
+      <section className="swas-hero relative overflow-hidden rounded-[18px] p-7 md:p-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch text-white">
+        {customHeroBg && (
+          <>
+            <img
+              src={customHeroBg}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-br from-[#0c2342]/85 via-[#102b50]/80 to-[#1265c8]/75 pointer-events-none"
+            />
+          </>
+        )}
+        <div className="relative z-10 lg:col-span-7 flex flex-col justify-center">
           <p className="text-[12px] font-medium text-[#dce7f5] tracking-wide mb-3">
-            Two-Sided Task Marketplace · Settled in Kenyan Shillings (KES)
+            {tagline || 'Two-Sided Task Marketplace · Settled in Kenyan Shillings (KES)'}
           </p>
           <h1
             className="font-display text-[28px] md:text-[38px] font-bold text-white leading-[1.15] tracking-tight max-w-2xl"
@@ -180,7 +205,7 @@ function HomeView({
             Hire reliable talent. Bid on real tasks. Deliver in KES.
           </h1>
           <p className="mt-4 text-[14px] text-[#dce7f5] max-w-xl leading-relaxed">
-            SWAS TASKS pairs independent workers and project clients in dedicated role-tailored workspaces—from task bidding and assignment tracking to real-time messaging and verified ledger history.
+            {siteName} pairs independent workers and project clients in dedicated role-tailored workspaces—from task bidding and assignment tracking to real-time messaging and verified ledger history.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <button
@@ -205,7 +230,7 @@ function HomeView({
           </div>
         </div>
 
-        <div className="lg:col-span-5 bg-white/10 border border-white/22 backdrop-blur-md rounded-2xl p-3 flex items-stretch min-h-[250px] lg:min-h-[340px]">
+        <div className="relative z-10 lg:col-span-5 bg-white/10 border border-white/22 backdrop-blur-md rounded-2xl p-3 flex items-stretch min-h-[250px] lg:min-h-[340px]">
           <ResilientImage
             src={HERO_IMG}
             alt="Professionals collaborating on task deliverables at a bright studio desk"
@@ -665,24 +690,32 @@ function PublicTasksView({
   );
 }
 
-function PublicContactView({ onNavigate }: { onNavigate: (route: AppRoute) => void }) {
+function PublicContactView({
+  onNavigate,
+  platformSettings,
+}: {
+  onNavigate: (route: AppRoute) => void;
+  platformSettings?: PlatformGlobalSettings;
+}) {
   const { firebaseUser } = useAuth();
+  const siteName = (platformSettings?.siteName || 'SWAS TASKS').trim() || 'SWAS TASKS';
+  const officialEmail = (platformSettings?.officialEmail || 'swastaskorg@gmail.com').trim() || 'swastaskorg@gmail.com';
   return (
     <div className="max-w-xl mx-auto px-5 pt-10">
       <div className="swas-card rounded-[13px] p-8 space-y-4">
-        <h1 className="swas-heading-page">Contact SWAS TASKS Support</h1>
+        <h1 className="swas-heading-page">Contact {siteName} Support</h1>
         <p className="swas-body">
           All support inquiries are linked directly to your verified workspace account so our operations team can trace task IDs, bids, and KES ledger references accurately.
         </p>
         <div className="p-4 rounded-[10px] bg-[#f7faff] border border-[#dce5f0] space-y-1">
-          <span className="block swas-desc">Official SWAS TASKS Email</span>
+          <span className="block swas-desc">Official {siteName} Email</span>
           <a
-            href="mailto:swastaskorg@gmail.com"
+            href={`mailto:${officialEmail}`}
             className="text-[15px] font-bold text-[#1265c8] hover:underline"
           >
-            swastaskorg@gmail.com
+            {officialEmail}
           </a>
-          <p className="swas-meta">Sender Display Name: SWAS TASKS · Reply-To: swastaskorg@gmail.com</p>
+          <p className="swas-meta">Sender Display Name: {siteName} · Reply-To: {officialEmail}</p>
         </div>
         <button
           type="button"
@@ -723,12 +756,14 @@ function AuthView({
   mode,
   initialRole,
   policies,
+  platformSettings,
   onOpenPolicy,
   onNavigate,
 }: {
   mode: 'login' | 'signup' | 'forgot-password';
   initialRole: UserRole;
   policies: PolicyDocument[];
+  platformSettings?: PlatformGlobalSettings;
   onOpenPolicy: (slug?: string | null) => void;
   onNavigate: (route: AppRoute) => void;
 }) {
@@ -739,6 +774,9 @@ function AuthView({
     pendingGoogleLink,
     registerWithEmail,
     loginWithEmail,
+    sendPhoneSignInOtp,
+    confirmPhoneSignInOtp,
+    resetPhoneAuthChallenge,
     resetPassword,
     signingIn,
     authError,
@@ -746,9 +784,26 @@ function AuthView({
     clearAuthError,
   } = useAuth();
 
+  const allowClientSignup = platformSettings?.registrationSettings?.allowClientSignup ?? true;
+  const allowWorkerSignup = platformSettings?.registrationSettings?.allowWorkerSignup ?? true;
+  const signupClosedForAll = !allowClientSignup && !allowWorkerSignup;
+  const siteName = (platformSettings?.siteName || 'SWAS TASKS').trim() || 'SWAS TASKS';
+  const resolvedInitialRole: UserRole =
+    initialRole === 'client' && !allowClientSignup && allowWorkerSignup
+      ? 'worker'
+      : initialRole === 'worker' && !allowWorkerSignup && allowClientSignup
+      ? 'client'
+      : initialRole;
+
+  const [loginMethod, setLoginMethod] = useState<'email' | 'phone'>('email');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
@@ -757,7 +812,7 @@ function AuthView({
   const [phone, setPhone] = useState('');
   const [country, setCountry] = useState('KE');
   const [businessName, setBusinessName] = useState('');
-  const [role, setRole] = useState<UserRole>(initialRole);
+  const [role, setRole] = useState<UserRole>(resolvedInitialRole);
   const [linkPassword, setLinkPassword] = useState('');
   const [acceptCorePolicies, setAcceptCorePolicies] = useState(false);
   const [acceptFinancialPolicies, setAcceptFinancialPolicies] = useState(false);
@@ -772,9 +827,14 @@ function AuthView({
       return;
     }
     setCheckingUsername(true);
-    const available = await checkUsernameAvailability(clean);
-    setUsernameAvailable(available);
-    setCheckingUsername(false);
+    try {
+      const available = await checkUsernameAvailability(clean);
+      setUsernameAvailable(available);
+    } catch {
+      setUsernameAvailable(null);
+    } finally {
+      setCheckingUsername(false);
+    }
   };
 
   const signupPolicies = useMemo(
@@ -806,15 +866,41 @@ function AuthView({
       const ok = await resetPassword(email);
       if (ok) {
         setNotice(
-          'Password reset link sent. Check your inbox (and spam folder) to choose a new password.'
+          'If an account with that email address exists, password reset instructions have been sent. Check your inbox (and spam folder).'
         );
       }
       return;
     }
 
     if (mode === 'login') {
+      if (loginMethod === 'phone') {
+        if (!otpSent) {
+          const sent = await sendPhoneSignInOtp(loginPhone, 'swas-recaptcha-container', rememberMe);
+          if (sent) {
+            setOtpSent(true);
+            setNotice('SMS verification code sent. Enter the 6-digit code below to sign in.');
+          }
+          return;
+        }
+        const ok = await confirmPhoneSignInOtp(otpCode);
+        if (ok) onNavigate('dashboard');
+        return;
+      }
       const ok = await loginWithEmail(email, password, rememberMe);
       if (ok) onNavigate('dashboard');
+      return;
+    }
+
+    if (signupClosedForAll) {
+      setLocalError('New public registrations are currently paused by platform governance.');
+      return;
+    }
+    if (role === 'client' && !allowClientSignup) {
+      setLocalError('Client registrations are currently paused. Choose Worker if available.');
+      return;
+    }
+    if (role === 'worker' && !allowWorkerSignup) {
+      setLocalError('Worker registrations are currently paused. Choose Client if available.');
       return;
     }
 
@@ -831,10 +917,15 @@ function AuthView({
       return;
     }
     const cleanUname = normalizeUsername(username);
-    const isAvail = await checkUsernameAvailability(cleanUname);
-    setUsernameAvailable(isAvail);
-    if (!isAvail) {
-      setLocalError(`Username "@${cleanUname}" is already registered. Choose another unique username.`);
+    try {
+      const isAvail = await checkUsernameAvailability(cleanUname);
+      setUsernameAvailable(isAvail);
+      if (!isAvail) {
+        setLocalError(`Username "@${cleanUname}" is already registered. Choose another unique username.`);
+        return;
+      }
+    } catch {
+      setLocalError('Unable to verify username availability right now. Check connection and try again.');
       return;
     }
 
@@ -869,6 +960,14 @@ function AuthView({
     setLocalError(null);
     setNotice(null);
     if (mode === 'signup') {
+      if (signupClosedForAll) {
+        setLocalError('New public registrations are currently paused.');
+        return;
+      }
+      if ((role === 'client' && !allowClientSignup) || (role === 'worker' && !allowWorkerSignup)) {
+        setLocalError('Selected account registration type is currently closed.');
+        return;
+      }
       if (!acceptCorePolicies || !acceptFinancialPolicies) {
         setLocalError(
           'Please read and check both policy acceptance boxes before continuing with Google Sign-Up.'
@@ -881,10 +980,15 @@ function AuthView({
         return;
       }
       const cleanUname = normalizeUsername(username);
-      const isAvail = await checkUsernameAvailability(cleanUname);
-      setUsernameAvailable(isAvail);
-      if (!isAvail) {
-        setLocalError(`Username "@${cleanUname}" is already taken. Choose another unique username.`);
+      try {
+        const isAvail = await checkUsernameAvailability(cleanUname);
+        setUsernameAvailable(isAvail);
+        if (!isAvail) {
+          setLocalError(`Username "@${cleanUname}" is already taken. Choose another unique username.`);
+          return;
+        }
+      } catch {
+        setLocalError('Unable to verify username availability right now. Check connection and try again.');
         return;
       }
       const phoneErr = validatePhoneNumber(phone);
@@ -973,15 +1077,25 @@ function AuthView({
               <label htmlFor="link-pass" className="block swas-label mb-1.5">
                 Existing SWAS TASKS Password
               </label>
-              <input
-                id="link-pass"
-                type="password"
-                required
-                value={linkPassword}
-                onChange={(e) => setLinkPassword(e.target.value)}
-                placeholder="Enter your existing password"
-                className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
-              />
+              <div className="relative">
+                <input
+                  id="link-pass"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={linkPassword}
+                  onChange={(e) => setLinkPassword(e.target.value)}
+                  placeholder="Enter your existing password"
+                  className="w-full px-3.5 py-2.5 pr-10 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute inset-y-0 right-0 px-3 flex items-center text-[#5b6d85] hover:text-[#172b46] cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
             <div className="flex gap-2.5">
               <button
@@ -1006,43 +1120,97 @@ function AuthView({
           </form>
         ) : (
           <>
-            {mode !== 'forgot-password' && (
+            {mode === 'login' && (
+              <div className="mt-4 grid grid-cols-2 gap-2 p-1 rounded-[10px] bg-[#f3f6fa] border border-[#dce5f0]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginMethod('email');
+                    setLocalError(null);
+                    setNotice(null);
+                    clearAuthError();
+                  }}
+                  className={`py-2 px-3 rounded-[8px] text-[12px] font-semibold transition cursor-pointer ${
+                    loginMethod === 'email'
+                      ? 'bg-white text-[#1265c8] shadow-[0_1px_2px_rgba(16,43,80,0.08)]'
+                      : 'text-[#5b6d85] hover:text-[#172b46]'
+                  }`}
+                >
+                  Email &amp; Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginMethod('phone');
+                    setLocalError(null);
+                    setNotice(null);
+                    clearAuthError();
+                  }}
+                  className={`py-2 px-3 rounded-[8px] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    loginMethod === 'phone'
+                      ? 'bg-white text-[#1265c8] shadow-[0_1px_2px_rgba(16,43,80,0.08)]'
+                      : 'text-[#5b6d85] hover:text-[#172b46]'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  Phone (SMS)
+                </button>
+              </div>
+            )}
+
+            {mode !== 'forgot-password' && loginMethod !== 'phone' && (
               <div className="mt-4 p-3 rounded-[9px] bg-[#f7faff] border border-[#dce5f0] text-[12px] text-[#42556f] leading-relaxed">
                 {emailAuthUnavailable
                   ? 'Email and password authentication is temporarily unavailable while our team completes setup. Please use Continue with Google below.'
-                  : 'Email & password sign-in is currently being finalized by our development team. If unavailable, use Continue with Google below for instant access.'}
+                  : 'Sign in with your verified credentials or Continue with Google below. Super Admin and Department Staff are automatically routed after verification.'}
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+              <div id="swas-recaptcha-container" />
               {mode === 'signup' && (
                 <>
+                  {signupClosedForAll ? (
+                    <div className="p-3.5 rounded-[9px] bg-[#fff7ed] border border-[#fed7aa] text-[13px] text-[#9a3412]">
+                      Public account registration on {siteName} is temporarily closed. Existing members can sign in normally.
+                    </div>
+                  ) : null}
                   <div>
                     <span className="block swas-label mb-1.5">Account Type</span>
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
-                        onClick={() => setRole('client')}
-                        className={`py-2.5 px-3 text-left rounded-[9px] border transition cursor-pointer ${
-                          role === 'client'
-                            ? 'bg-[#e9f2ff] border-[#1265c8] text-[#172b46]'
-                            : 'bg-[#f9fbfe] border-[#d7e2ef] text-[#42556f]'
+                        disabled={!allowClientSignup}
+                        onClick={() => allowClientSignup && setRole('client')}
+                        className={`py-2.5 px-3 text-left rounded-[9px] border transition ${
+                          !allowClientSignup
+                            ? 'bg-[#f3f6fa] border-[#e1e8f2] text-[#94a3b8] opacity-60 cursor-not-allowed'
+                            : role === 'client'
+                            ? 'bg-[#e9f2ff] border-[#1265c8] text-[#172b46] cursor-pointer'
+                            : 'bg-[#f9fbfe] border-[#d7e2ef] text-[#42556f] cursor-pointer'
                         }`}
                       >
                         <span className="block text-[13px] font-semibold">I am a Client</span>
-                        <span className="block swas-desc">Post tasks & hire</span>
+                        <span className="block swas-desc">
+                          {allowClientSignup ? 'Post tasks & hire' : 'Paused'}
+                        </span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRole('worker')}
-                        className={`py-2.5 px-3 text-left rounded-[9px] border transition cursor-pointer ${
-                          role === 'worker'
-                            ? 'bg-[#e9f2ff] border-[#1265c8] text-[#172b46]'
-                            : 'bg-[#f9fbfe] border-[#d7e2ef] text-[#42556f]'
+                        disabled={!allowWorkerSignup}
+                        onClick={() => allowWorkerSignup && setRole('worker')}
+                        className={`py-2.5 px-3 text-left rounded-[9px] border transition ${
+                          !allowWorkerSignup
+                            ? 'bg-[#f3f6fa] border-[#e1e8f2] text-[#94a3b8] opacity-60 cursor-not-allowed'
+                            : role === 'worker'
+                            ? 'bg-[#e9f2ff] border-[#1265c8] text-[#172b46] cursor-pointer'
+                            : 'bg-[#f9fbfe] border-[#d7e2ef] text-[#42556f] cursor-pointer'
                         }`}
                       >
                         <span className="block text-[13px] font-semibold">I am a Worker</span>
-                        <span className="block swas-desc">Bid & deliver tasks</span>
+                        <span className="block swas-desc">
+                          {allowWorkerSignup ? 'Bid & deliver tasks' : 'Paused'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -1154,55 +1322,132 @@ function AuthView({
                 </>
               )}
 
-              <div>
-                <label htmlFor="auth-email" className="block swas-label mb-1.5">
-                  Email Address
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
-                />
-              </div>
+              {mode === 'login' && loginMethod === 'phone' ? (
+                <>
+                  <div>
+                    <label htmlFor="auth-login-phone" className="block swas-label mb-1.5">
+                      Phone Number (International E.164 Format)
+                    </label>
+                    <input
+                      id="auth-login-phone"
+                      type="tel"
+                      required
+                      disabled={otpSent}
+                      value={loginPhone}
+                      onChange={(e) => setLoginPhone(e.target.value)}
+                      placeholder="+254712345678"
+                      className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8] disabled:bg-[#f1f5f9]"
+                    />
+                  </div>
+                  {otpSent && (
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label htmlFor="auth-login-otp" className="block swas-label">
+                          SMS Verification Code
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetPhoneAuthChallenge();
+                            setOtpSent(false);
+                            setOtpCode('');
+                            setNotice(null);
+                            clearAuthError();
+                          }}
+                          className="text-[11px] font-semibold text-[#1265c8] hover:underline cursor-pointer"
+                        >
+                          Change number
+                        </button>
+                      </div>
+                      <input
+                        id="auth-login-otp"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        required
+                        minLength={4}
+                        maxLength={8}
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
+                        placeholder="6-digit code"
+                        className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] tracking-[0.2em] font-mono focus:outline-none focus:border-[#1265c8]"
+                      />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label htmlFor="auth-email" className="block swas-label mb-1.5">
+                      Email Address
+                    </label>
+                    <input
+                      id="auth-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
+                    />
+                  </div>
 
-              {mode !== 'forgot-password' && (
-                <div>
-                  <label htmlFor="auth-pass" className="block swas-label mb-1.5">
-                    Password
-                  </label>
-                  <input
-                    id="auth-pass"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
-                  />
-                </div>
-              )}
+                  {mode !== 'forgot-password' && (
+                    <div>
+                      <label htmlFor="auth-pass" className="block swas-label mb-1.5">
+                        Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="auth-pass"
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="At least 6 characters"
+                          className="w-full px-3.5 py-2.5 pr-10 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          className="absolute inset-y-0 right-0 px-3 flex items-center text-[#5b6d85] hover:text-[#172b46] cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
-              {mode === 'signup' && (
-                <div>
-                  <label htmlFor="auth-confirm-pass" className="block swas-label mb-1.5">
-                    Confirm Password
-                  </label>
-                  <input
-                    id="auth-confirm-pass"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter your password"
-                    className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
-                  />
-                </div>
+                  {mode === 'signup' && (
+                    <div>
+                      <label htmlFor="auth-confirm-pass" className="block swas-label mb-1.5">
+                        Confirm Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="auth-confirm-pass"
+                          type={showConfirmPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="Re-enter your password"
+                          className="w-full px-3.5 py-2.5 pr-10 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmPassword((prev) => !prev)}
+                          aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                          className="absolute inset-y-0 right-0 px-3 flex items-center text-[#5b6d85] hover:text-[#172b46] cursor-pointer"
+                        >
+                          {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
               {mode === 'login' && (
@@ -1311,6 +1556,10 @@ function AuthView({
                   ? 'Create Account'
                   : mode === 'forgot-password'
                   ? 'Send Reset Link'
+                  : loginMethod === 'phone'
+                  ? otpSent
+                    ? 'Verify SMS Code & Sign In'
+                    : 'Send SMS Verification Code'
                   : 'Sign In'}
               </button>
             </form>

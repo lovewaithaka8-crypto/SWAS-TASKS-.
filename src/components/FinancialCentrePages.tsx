@@ -55,6 +55,7 @@ import type {
   WithdrawalStatus,
   WorkspaceRoute,
 } from '../types/marketplace';
+import { InstitutionLogo } from './InstitutionLogo';
 import { PolicyReaderModal } from './PolicyCentrePages';
 
 interface FinancialCentrePagesProps {
@@ -68,18 +69,6 @@ interface FinancialCentrePagesProps {
   userAcceptances?: PolicyAcceptanceRecord[];
   onOpenPublicPolicy?: (slug?: string | null) => void;
   onNavigate: (route: WorkspaceRoute) => void;
-}
-
-function InstitutionEmblem({ inst }: { inst: FinancialInstitutionConfig }) {
-  return (
-    <div
-      className="w-11 h-11 rounded-[10px] flex items-center justify-center font-display font-bold text-[13px] tracking-tight shrink-0 shadow-[0_3px_10px_rgba(16,43,80,0.12)]"
-      style={{ backgroundColor: inst.brandBg, color: inst.brandFg }}
-      aria-hidden="true"
-    >
-      {inst.shortCode}
-    </div>
-  );
 }
 
 function StatusTextBadge({ status }: { status: FinancialInstitutionConfig['availabilityStatus'] }) {
@@ -196,6 +185,7 @@ export function FinancialCentrePages({
   const activeCurrencyPending = pendingByCurrency[selectedCurrency] || 0;
 
   const [preselectedInstitutionId, setPreselectedInstitutionId] = useState<string | null>(null);
+  const [prefError, setPrefError] = useState<string | null>(null);
 
   const handleCountryChange = async (nextCountry: string) => {
     setSelectedCountry(nextCountry);
@@ -204,8 +194,11 @@ export function FinancialCentrePages({
     setSelectedCurrency(nextCurrency);
     if (firebaseUser) {
       setSavingCountry(true);
+      setPrefError(null);
       try {
         await updateUserCountryPreference(firebaseUser.uid, nextCountry, nextCurrency);
+      } catch (err) {
+        setPrefError(err instanceof Error ? err.message : 'Unable to save country preference.');
       } finally {
         setSavingCountry(false);
       }
@@ -215,16 +208,22 @@ export function FinancialCentrePages({
   const handleCurrencyChange = async (nextCurrency: string) => {
     setSelectedCurrency(nextCurrency);
     if (firebaseUser) {
+      setPrefError(null);
       try {
         await updateUserCountryPreference(firebaseUser.uid, selectedCountry, nextCurrency);
-      } catch {
-        // non-blocking
+      } catch (err) {
+        setPrefError(err instanceof Error ? err.message : 'Unable to save currency preference.');
       }
     }
   };
 
   return (
     <div className="space-y-6">
+      {prefError && (
+        <div className="p-3 rounded-[9px] bg-[#fff0f0] border border-[#f1c7c7] text-[13px] text-[#d34552]">
+          {prefError}
+        </div>
+      )}
       {/* Top Financial Centre Header & Currency-Isolated Balance Banner */}
       <div className="swas-hero rounded-[16px] p-6 md:p-7 text-white space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -570,7 +569,12 @@ function InstitutionsOverviewSection({
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <InstitutionEmblem inst={inst} />
+                      <InstitutionLogo
+                        institutionId={inst.id}
+                        institutionName={inst.name}
+                        category={inst.category}
+                        size="md"
+                      />
                       <div className="min-w-0">
                         <h4 className="text-[15px] font-bold text-[#172b46] truncate">
                           {inst.name}
@@ -578,6 +582,11 @@ function InstitutionsOverviewSection({
                         <p className="swas-meta truncate">
                           {FINANCIAL_CATEGORY_LABELS[inst.category]} · {inst.methodTypeLabel}
                         </p>
+                        {inst.cryptoNetworks && inst.cryptoNetworks.length > 0 && (
+                          <p className="text-[11px] font-semibold text-[#15966b] truncate mt-0.5">
+                            Networks: {inst.cryptoNetworks.join(' · ')}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -657,11 +666,25 @@ function InstitutionsOverviewSection({
                   key={tx.id}
                   className="p-3.5 rounded-[10px] bg-[#f9fbfe] border border-[#e1e8f2] flex items-center justify-between gap-3"
                 >
-                  <div>
-                    <p className="text-[14px] font-semibold text-[#172b46]">{tx.taskTitle}</p>
-                    <p className="swas-meta">
-                      {tx.reference} · {tx.kind.replace(/_/g, ' ')} · {cur}
-                    </p>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <InstitutionLogo
+                      institutionId={tx.provider}
+                      institutionName={tx.taskTitle}
+                      category={
+                        tx.kind === 'earning' || tx.kind === 'payment'
+                          ? 'digital_wallets'
+                          : undefined
+                      }
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-semibold text-[#172b46] truncate">
+                        {tx.taskTitle}
+                      </p>
+                      <p className="swas-meta truncate">
+                        {tx.reference} · {tx.kind.replace(/_/g, ' ')} · {cur}
+                      </p>
+                    </div>
                   </div>
                   <div className="text-right">
                     <span className="block text-[14px] font-bold text-[#172b46] tabular-nums">
@@ -878,24 +901,49 @@ function PayoutAccountsSection({
           {!editingId && (
             <div>
               <label className="block swas-label mb-1">Financial Institution / Gateway</label>
-              <select
-                value={selectedInst?.id || ''}
-                onChange={(e) => setInstitutionId(e.target.value)}
-                className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
-              >
-                {availableInstitutions.map((inst) => (
-                  <option key={inst.id} value={inst.id}>
-                    {inst.name} ({FINANCIAL_CATEGORY_LABELS[inst.category]})
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center gap-3">
+                {selectedInst && (
+                  <InstitutionLogo
+                    institutionId={selectedInst.id}
+                    institutionName={selectedInst.name}
+                    category={selectedInst.category}
+                    size="sm"
+                  />
+                )}
+                <select
+                  value={selectedInst?.id || ''}
+                  onChange={(e) => setInstitutionId(e.target.value)}
+                  className="flex-1 min-w-0 px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+                >
+                  {availableInstitutions.map((inst) => (
+                    <option key={inst.id} value={inst.id}>
+                      {inst.name} ({FINANCIAL_CATEGORY_LABELS[inst.category]})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           )}
 
           {selectedInst && (
-            <div className="p-3 rounded-[9px] bg-[#f3f6fa] border border-[#dce5f0] text-[12px] text-[#42556f]">
-              <strong className="text-[#172b46]">{selectedInst.name}:</strong>{' '}
-              {selectedInst.verificationRequirement}
+            <div className="p-3 rounded-[9px] bg-[#f3f6fa] border border-[#dce5f0] flex items-start gap-3 text-[12px] text-[#42556f]">
+              <InstitutionLogo
+                institutionId={selectedInst.id}
+                institutionName={selectedInst.name}
+                category={selectedInst.category}
+                size="md"
+              />
+              <div className="min-w-0">
+                <p className="font-semibold text-[#172b46]">
+                  {selectedInst.name}
+                  {selectedInst.cryptoNetworks && selectedInst.cryptoNetworks.length > 0 && (
+                    <span className="ml-2 text-[11px] font-semibold text-[#15966b]">
+                      ({selectedInst.cryptoNetworks.join(' · ')})
+                    </span>
+                  )}
+                </p>
+                <p className="mt-0.5">{selectedInst.verificationRequirement}</p>
+              </div>
             </div>
           )}
 
@@ -1080,30 +1128,38 @@ function PayoutAccountsSection({
                 key={acc.id}
                 className="p-4 rounded-[11px] bg-[#f9fbfe] border border-[#e1e8f2] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
               >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[14px] font-bold text-[#172b46]">
-                      {acc.institutionName}
-                    </span>
-                    <span className="text-[12px] font-semibold text-[#1265c8]">
-                      {acc.maskedAccount}
-                    </span>
-                    {acc.isDefault && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#15966b]">
-                        <Star className="w-3 h-3 fill-[#15966b]" />
-                        Default
+                <div className="flex items-start gap-3 min-w-0">
+                  <InstitutionLogo
+                    institutionId={acc.institutionId}
+                    institutionName={acc.institutionName}
+                    category={acc.category}
+                    size="sm"
+                  />
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[14px] font-bold text-[#172b46]">
+                        {acc.institutionName}
                       </span>
-                    )}
+                      <span className="text-[12px] font-semibold text-[#1265c8]">
+                        {acc.maskedAccount}
+                      </span>
+                      {acc.isDefault && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#15966b]">
+                          <Star className="w-3 h-3 fill-[#15966b]" />
+                          Default
+                        </span>
+                      )}
+                    </div>
+                    <p className="swas-meta">
+                      {acc.accountHolderName} · {getCountryName(acc.country, allCountries as never)} ·{' '}
+                      {acc.currency}
+                      {acc.cryptoNetwork ? ` · ${acc.cryptoAsset || 'USDT'} (${acc.cryptoNetwork})` : ''}
+                      {acc.bankBranchOrCode ? ` · Code: ${acc.bankBranchOrCode}` : ''}
+                    </p>
+                    <p className="text-[11px] font-semibold capitalize text-[#d99527]">
+                      Verification: {acc.verificationStatus.replace('_', ' ')}
+                    </p>
                   </div>
-                  <p className="swas-meta">
-                    {acc.accountHolderName} · {getCountryName(acc.country, allCountries as never)} ·{' '}
-                    {acc.currency}
-                    {acc.cryptoNetwork ? ` · ${acc.cryptoAsset || 'USDT'} (${acc.cryptoNetwork})` : ''}
-                    {acc.bankBranchOrCode ? ` · Code: ${acc.bankBranchOrCode}` : ''}
-                  </p>
-                  <p className="text-[11px] font-semibold capitalize text-[#d99527]">
-                    Verification: {acc.verificationStatus.replace('_', ' ')}
-                  </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1298,10 +1354,17 @@ function WithdrawalsSection({
     }
   };
 
+  const [cancelNotice, setCancelNotice] = useState<string | null>(null);
+
   const handleCancel = async (w: WithdrawalRequest) => {
     if (!firebaseUser) return;
+    setErrorMsg(null);
+    setCancelNotice(null);
     try {
       await cancelWithdrawalRequest(firebaseUser.uid, w);
+      setCancelNotice(
+        `Withdrawal ${w.reference || w.id} cancelled and reserved balance released back to available funds.`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to cancel withdrawal.');
     }
@@ -1339,20 +1402,35 @@ function WithdrawalsSection({
           <form onSubmit={handleReviewStep} className="space-y-3.5">
             <div>
               <label className="block swas-label mb-1">1. Select Country Institution</label>
-              <select
-                value={selectedInst?.id || ''}
-                onChange={(e) => {
-                  setSelectedInstId(e.target.value);
-                  setStepConfirm(false);
-                }}
-                className="w-full px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
-              >
-                {availableInstitutions.map((inst) => (
-                  <option key={inst.id} value={inst.id}>
-                    {inst.name} ({inst.currencies.join('/')})
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center gap-3">
+                {selectedInst && (
+                  <InstitutionLogo
+                    institutionId={selectedInst.id}
+                    institutionName={selectedInst.name}
+                    category={selectedInst.category}
+                    size="sm"
+                  />
+                )}
+                <select
+                  value={selectedInst?.id || ''}
+                  onChange={(e) => {
+                    setSelectedInstId(e.target.value);
+                    setStepConfirm(false);
+                  }}
+                  className="flex-1 min-w-0 px-3 py-2 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
+                >
+                  {availableInstitutions.map((inst) => (
+                    <option key={inst.id} value={inst.id}>
+                      {inst.name} ({inst.currencies.join('/')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {selectedInst?.cryptoNetworks && selectedInst.cryptoNetworks.length > 0 && (
+                <p className="mt-1.5 text-[11px] font-semibold text-[#15966b]">
+                  Supported Networks: {selectedInst.cryptoNetworks.join(' · ')}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1503,10 +1581,23 @@ function WithdrawalsSection({
         ) : (
           <div className="space-y-4">
             <div className="p-4 rounded-[11px] bg-[#e9f2ff] border border-[#b7cff0] space-y-2 text-[13px]">
-              <h4 className="font-bold text-[#102b50]">Confirm Payout Request</h4>
-              <p className="text-[#42556f]">
-                Institution: <strong className="text-[#172b46]">{selectedInst?.name}</strong>
-              </p>
+              <div className="flex items-center gap-3">
+                {selectedInst && (
+                  <InstitutionLogo
+                    institutionId={selectedInst.id}
+                    institutionName={selectedInst.name}
+                    category={selectedInst.category}
+                    size="md"
+                  />
+                )}
+                <div>
+                  <h4 className="font-bold text-[#102b50]">Confirm Payout Request</h4>
+                  <p className="text-[#42556f]">
+                    <strong className="text-[#172b46]">{selectedInst?.name}</strong>
+                    {selectedAccount?.cryptoNetwork ? ` · ${selectedAccount.cryptoNetwork}` : ''}
+                  </p>
+                </div>
+              </div>
               <p className="text-[#42556f]">
                 Destination:{' '}
                 <strong className="text-[#172b46]">
@@ -1567,6 +1658,12 @@ function WithdrawalsSection({
           </div>
         </div>
 
+        {cancelNotice && (
+          <div className="p-3 rounded-[9px] bg-[#eaf8f2] border border-[#bce8d4] text-[12px] text-[#15966b]">
+            {cancelNotice}
+          </div>
+        )}
+
         {withdrawals.length === 0 ? (
           <p className="swas-body text-[#75869d]">No withdrawal requests submitted yet.</p>
         ) : (
@@ -1583,14 +1680,24 @@ function WithdrawalsSection({
                   className="p-4 rounded-[11px] bg-[#f9fbfe] border border-[#e1e8f2] space-y-2"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-[14px] font-bold text-[#172b46]">
-                        {w.institutionName || w.method} · {w.maskedDestination || w.destination}
-                      </p>
-                      <p className="swas-meta">
-                        Ref: {w.reference || w.id} ·{' '}
-                        {w.createdAt?.toDate ? w.createdAt.toDate().toLocaleString('en-KE') : 'Recently'}
-                      </p>
+                    <div className="flex items-start gap-3 min-w-0">
+                      <InstitutionLogo
+                        institutionId={w.institutionId || w.method}
+                        institutionName={w.institutionName || w.method}
+                        category={w.category}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-bold text-[#172b46] truncate">
+                          {w.institutionName || w.method}
+                          {w.cryptoNetwork ? ` · ${w.cryptoNetwork}` : ''} ·{' '}
+                          {w.maskedDestination || w.destination}
+                        </p>
+                        <p className="swas-meta">
+                          Ref: {w.reference || w.id} ·{' '}
+                          {w.createdAt?.toDate ? w.createdAt.toDate().toLocaleString('en-KE') : 'Recently'}
+                        </p>
+                      </div>
                     </div>
                     <div className="text-right shrink-0">
                       <span className="block text-[15px] font-bold text-[#172b46] tabular-nums">
@@ -1745,8 +1852,22 @@ function TransactionsLedgerSection({
                       )}
                     </td>
                     <td className="py-3 pr-4 font-medium text-[#42556f]">
-                      <div>{tx.taskTitle}</div>
-                      {tx.auditNote && <div className="swas-meta">{tx.auditNote}</div>}
+                      <div className="flex items-center gap-2.5">
+                        <InstitutionLogo
+                          institutionId={tx.provider}
+                          institutionName={tx.taskTitle}
+                          category={
+                            tx.kind === 'earning' || tx.kind === 'payment'
+                              ? 'digital_wallets'
+                              : undefined
+                          }
+                          size="xs"
+                        />
+                        <div className="min-w-0">
+                          <div>{tx.taskTitle}</div>
+                          {tx.auditNote && <div className="swas-meta">{tx.auditNote}</div>}
+                        </div>
+                      </div>
                     </td>
                     <td className="py-3 pr-4 capitalize text-[#42556f]">
                       {tx.kind.replace(/_/g, ' ')}

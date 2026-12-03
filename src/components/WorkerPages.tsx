@@ -459,11 +459,16 @@ function WorkerBrowseTasks({
     return list;
   }, [publicTasks, statusFilter, category, minBudget, maxBudget, deadlineFilter, effectiveQuery, sortBy]);
 
+  const [saveError, setSaveError] = useState<string | null>(null);
+
   const handleSaveToggle = async (task: MarketplaceTask) => {
     if (!firebaseUser) return;
     setBusySaveId(task.id);
+    setSaveError(null);
     try {
       await toggleSavedTask(firebaseUser.uid, task, savedSet.has(task.id));
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to update saved task.');
     } finally {
       setBusySaveId(null);
     }
@@ -471,6 +476,11 @@ function WorkerBrowseTasks({
 
   return (
     <div className="space-y-6">
+      {saveError && (
+        <div className="p-3.5 rounded-[9px] bg-[#fff0f0] border border-[#f1c7c7] text-[13px] text-[#d34552]">
+          {saveError}
+        </div>
+      )}
       <div className="swas-card rounded-[13px] p-5 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3">
           <div className="lg:col-span-2 relative">
@@ -678,15 +688,20 @@ function WorkerBidsView({
 
   const handleMessage = async (bid: TaskBid) => {
     if (!firebaseUser || !userPrivate) return;
-    const convId = await openOrCreateConversation({
-      senderId: firebaseUser.uid,
-      senderName: userPrivate.displayName,
-      recipientId: bid.clientId,
-      recipientName: bid.clientName,
-      taskId: bid.taskId,
-      taskTitle: bid.taskTitle,
-    });
-    onOpenChat(convId);
+    setFeedback(null);
+    try {
+      const convId = await openOrCreateConversation({
+        senderId: firebaseUser.uid,
+        senderName: userPrivate.displayName,
+        recipientId: bid.clientId,
+        recipientName: bid.clientName,
+        taskId: bid.taskId,
+        taskTitle: bid.taskTitle,
+      });
+      onOpenChat(convId);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Unable to open client chat.');
+    }
   };
 
   return (
@@ -875,15 +890,20 @@ function WorkerAssignmentsView({
 
   const handleMessageClient = async (asn: TaskAssignment) => {
     if (!firebaseUser || !userPrivate) return;
-    const convId = await openOrCreateConversation({
-      senderId: firebaseUser.uid,
-      senderName: userPrivate.displayName,
-      recipientId: asn.clientId,
-      recipientName: asn.clientName,
-      taskId: asn.taskId,
-      taskTitle: asn.taskTitle,
-    });
-    onOpenChat(convId);
+    setErrorMsg(null);
+    try {
+      const convId = await openOrCreateConversation({
+        senderId: firebaseUser.uid,
+        senderName: userPrivate.displayName,
+        recipientId: asn.clientId,
+        recipientName: asn.clientName,
+        taskId: asn.taskId,
+        taskTitle: asn.taskTitle,
+      });
+      onOpenChat(convId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to open conversation with client.');
+    }
   };
 
   return (
@@ -1163,22 +1183,27 @@ function WorkerSavedTasksView({
 
   const handleRemove = async (saved: SavedTaskItem) => {
     if (!firebaseUser) return;
-    await toggleSavedTask(
-      firebaseUser.uid,
-      {
-        id: saved.taskId,
-        clientId: '',
-        clientName: saved.clientName,
-        title: saved.taskTitle,
-        description: '',
-        category: saved.category as MarketplaceTask['category'],
-        budgetKes: saved.budgetKes,
-        deadline: saved.deadline,
-        visibility: 'public',
-        status: 'open',
-      },
-      true
-    );
+    setNotice(null);
+    try {
+      await toggleSavedTask(
+        firebaseUser.uid,
+        {
+          id: saved.taskId,
+          clientId: '',
+          clientName: saved.clientName,
+          title: saved.taskTitle,
+          description: '',
+          category: saved.category as MarketplaceTask['category'],
+          budgetKes: saved.budgetKes,
+          deadline: saved.deadline,
+          visibility: 'public',
+          status: 'open',
+        },
+        true
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to remove saved task.');
+    }
   };
 
   return (

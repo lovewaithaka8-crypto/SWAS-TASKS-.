@@ -16,7 +16,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { dispatchPlatformEmail } from './emailService';
+import { triggerServerEmailEvent } from './emailService';
 import { SUPER_ADMIN_EMAIL } from './emailConfig';
 import {
   cleanText,
@@ -107,10 +107,28 @@ export async function createUserAccountDocs(
     ? cleanText(operational.country.toUpperCase(), 12)
     : 'KE';
   const isDefaultSuperAdmin = email.trim().toLowerCase() === SUPER_ADMIN_EMAIL && user.emailVerified;
+  let requireAdminApproval = true;
+  if (!isDefaultSuperAdmin && user.emailVerified && !operational?.accountStatus) {
+    try {
+      const settingsSnap = await getDoc(doc(db, 'platformSettings', 'global'));
+      if (settingsSnap.exists()) {
+        const reg = settingsSnap.data()?.registrationSettings as Record<string, unknown> | undefined;
+        if (reg && reg.requireAdminApproval === false) {
+          requireAdminApproval = false;
+        }
+      }
+    } catch {
+      requireAdminApproval = true;
+    }
+  }
   const targetStatus: AccountStatus = isDefaultSuperAdmin
     ? 'ACTIVE'
     : operational?.accountStatus ||
-      (user.emailVerified ? 'PENDING_ADMIN_APPROVAL' : 'EMAIL_VERIFICATION_PENDING');
+      (!user.emailVerified
+        ? 'EMAIL_VERIFICATION_PENDING'
+        : requireAdminApproval
+          ? 'PENDING_ADMIN_APPROVAL'
+          : 'ACTIVE');
 
   const userRef = doc(db, 'users', user.uid);
   const pubRef = doc(db, 'publicProfiles', user.uid);
@@ -389,6 +407,14 @@ export async function markAllNotificationsRead(items: AppNotification[]): Promis
   }
 }
 
+export async function dismissNotification(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'notifications', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `notifications/${id}`);
+  }
+}
+
 // --- Tasks ---
 export function subscribePublicTasks(
   onData: (tasks: MarketplaceTask[]) => void,
@@ -476,17 +502,8 @@ export async function createTask(
 
   try {
     await setDoc(doc(db, 'tasks', taskId), payload);
-    if (auth.currentUser?.email) {
-      void dispatchPlatformEmail({
-        user: auth.currentUser,
-        surface: 'website',
-        category: 'task_notification',
-        recipientEmail: auth.currentUser.email,
-        subject: `[SWAS TASKS] Task Published: ${payload.title}`,
-        bodyText: `Your task "${payload.title}" (${input.category}, KES ${Math.round(
-          input.budgetKes
-        ).toLocaleString('en-KE')}) has been published on SWAS TASKS.`,
-      });
+    if (auth.currentUser) {
+      void triggerServerEmailEvent(auth.currentUser, 'task_created', taskId);
     }
     return taskId;
   } catch (error) {
@@ -636,17 +653,8 @@ export async function submitBid(
       linkRoute: 'received-bids',
     });
 
-    if (auth.currentUser?.email) {
-      void dispatchPlatformEmail({
-        user: auth.currentUser,
-        surface: 'website',
-        category: 'bid_assignment_notification',
-        recipientEmail: auth.currentUser.email,
-        subject: `[SWAS TASKS] Bid Submitted: ${task.title}`,
-        bodyText: `Your bid of KES ${Math.round(input.amountKes).toLocaleString(
-          'en-KE'
-        )} (${Math.trunc(input.deliveryDays)} days) for "${task.title}" has been submitted.`,
-      });
+    if (auth.currentUser) {
+      void triggerServerEmailEvent(auth.currentUser, 'bid_submitted', bidId);
     }
 
     return bidId;
@@ -680,15 +688,8 @@ export async function rejectBid(bid: TaskBid, clientId: string): Promise<void> {
       body: `Your bid on "${bid.taskTitle}" was declined by the client.`,
       linkRoute: 'my-bids',
     });
-    if (auth.currentUser?.email) {
-      void dispatchPlatformEmail({
-        user: auth.currentUser,
-        surface: 'website',
-        category: 'bid_assignment_notification',
-        recipientEmail: auth.currentUser.email,
-        subject: `[SWAS TASKS] Bid Declined: ${bid.taskTitle}`,
-        bodyText: `You declined ${bid.workerName}'s bid on "${bid.taskTitle}".`,
-      });
+    if (auth.currentUser) {
+      void triggerServerEmailEvent(auth.currentUser, 'bid_rejected', bid.id);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `bids/${bid.id}`);
@@ -754,17 +755,8 @@ export async function acceptBidAndCreateAssignment(
       linkRoute: 'my-assignments',
     });
 
-    if (auth.currentUser?.email) {
-      void dispatchPlatformEmail({
-        user: auth.currentUser,
-        surface: 'website',
-        category: 'bid_assignment_notification',
-        recipientEmail: auth.currentUser.email,
-        subject: `[SWAS TASKS] Assignment Confirmed: ${bid.taskTitle}`,
-        bodyText: `You accepted ${bid.workerName}'s bid of KES ${bid.amountKes.toLocaleString(
-          'en-KE'
-        )} for "${bid.taskTitle}". Assignment ID: ${assignmentId}.`,
-      });
+    if (auth.currentUser) {
+      void triggerServerEmailEvent(auth.currentUser, 'bid_accepted', bid.id);
     }
 
     return assignmentId;
@@ -850,15 +842,8 @@ export async function submitAssignmentWork(
       body: `${assignment.workerName} submitted work for "${assignment.taskTitle}".`,
       linkRoute: 'active-projects',
     });
-    if (auth.currentUser?.email) {
-      void dispatchPlatformEmail({
-        user: auth.currentUser,
-        surface: 'website',
-        category: 'bid_assignment_notification',
-        recipientEmail: auth.currentUser.email,
-        subject: `[SWAS TASKS] Deliverable Submitted: ${assignment.taskTitle}`,
-        bodyText: `Your deliverable for "${assignment.taskTitle}" has been submitted for client review.`,
-      });
+    if (auth.currentUser) {
+      void triggerServerEmailEvent(auth.currentUser, 'assignment_submitted', assignment.id);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `assignments/${assignment.id}`);
@@ -888,6 +873,9 @@ export async function requestAssignmentRevision(
       body: `Client requested changes on "${assignment.taskTitle}": ${cleanFeedback}`,
       linkRoute: 'my-assignments',
     });
+    if (auth.currentUser) {
+      void triggerServerEmailEvent(auth.currentUser, 'revision_requested', assignment.id);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `assignments/${assignment.id}`);
   }
@@ -956,17 +944,8 @@ export async function approveAssignmentWork(
       body: `"${assignment.taskTitle}" was approved. KES ${assignment.agreedKes.toLocaleString('en-KE')} added to pending balance awaiting provider confirmation.`,
       linkRoute: 'wallet',
     });
-    if (auth.currentUser?.email) {
-      void dispatchPlatformEmail({
-        user: auth.currentUser,
-        surface: 'website',
-        category: 'payment_notification',
-        recipientEmail: auth.currentUser.email,
-        subject: `[SWAS TASKS] Work Approved & Payment Logged: ${assignment.taskTitle}`,
-        bodyText: `You approved deliverable work for "${assignment.taskTitle}". KES ${assignment.agreedKes.toLocaleString(
-          'en-KE'
-        )} has been logged in the ledger as pending settlement confirmation.`,
-      });
+    if (auth.currentUser) {
+      void triggerServerEmailEvent(auth.currentUser, 'work_approved', assignment.id);
     }
   } catch (error) {
     if (error instanceof Error && error.message.includes('Only submitted')) {
@@ -1313,6 +1292,9 @@ export async function createSupportTicket(params: {
       status: 'open',
       createdAt: serverTimestamp(),
     });
+    if (auth.currentUser) {
+      void triggerServerEmailEvent(auth.currentUser, 'support_ticket_created', id);
+    }
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `supportTickets/${id}`);

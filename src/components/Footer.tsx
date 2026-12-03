@@ -1,12 +1,18 @@
-import type { PublicRoute } from '../types/marketplace';
+import type { PlatformGlobalSettings, PublicRoute } from '../types/marketplace';
 
 interface FooterProps {
   onNavigate: (route: PublicRoute) => void;
   onOpenPolicy?: (slug?: string) => void;
+  platformSettings?: PlatformGlobalSettings;
 }
 
-export function Footer({ onNavigate, onOpenPolicy }: FooterProps) {
+export function Footer({ onNavigate, onOpenPolicy, platformSettings }: FooterProps) {
   const year = new Date().getFullYear();
+  const siteName = (platformSettings?.siteName || 'SWAS TASKS').trim() || 'SWAS TASKS';
+  const officialEmail = (platformSettings?.officialEmail || 'swastaskorg@gmail.com').trim() || 'swastaskorg@gmail.com';
+  const tagline =
+    (platformSettings?.tagline || '').trim() ||
+    'A two-sided task marketplace connecting clients who need work done with workers ready to deliver.';
 
   const openDoc = (slug: string, fallback: PublicRoute) => {
     if (onOpenPolicy) {
@@ -25,10 +31,10 @@ export function Footer({ onNavigate, onOpenPolicy }: FooterProps) {
             onClick={() => onNavigate('home')}
             className="font-display text-[20px] font-bold tracking-tight text-white cursor-pointer"
           >
-            SWAS TASKS
+            {siteName}
           </button>
           <p className="mt-3 text-[12px] font-normal text-[#a9bcd3] leading-relaxed max-w-xs">
-            A two-sided task marketplace connecting clients who need work done with workers ready to deliver.
+            {tagline}
           </p>
         </div>
 
@@ -93,21 +99,21 @@ export function Footer({ onNavigate, onOpenPolicy }: FooterProps) {
               Contact Support
             </button>
             <a
-              href="mailto:swastaskorg@gmail.com"
+              href={`mailto:${officialEmail}`}
               className="text-[13px] text-[#a9bcd3] hover:text-white transition-colors"
             >
-              swastaskorg@gmail.com
+              {officialEmail}
             </a>
           </div>
         </div>
       </div>
 
       <div className="max-w-[1160px] mx-auto px-5 py-5 border-t border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#a9bcd3]">
-        <span>© {year} SWAS TASKS. All marketplace records secured via verified accounts.</span>
+        <span>© {year} {siteName}. All marketplace records secured via verified accounts.</span>
         <span>
           Official Platform Email:{' '}
-          <a href="mailto:swastaskorg@gmail.com" className="text-white hover:underline">
-            swastaskorg@gmail.com
+          <a href={`mailto:${officialEmail}`} className="text-white hover:underline">
+            {officialEmail}
           </a>
         </span>
       </div>

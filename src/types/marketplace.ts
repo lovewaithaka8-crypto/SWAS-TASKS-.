@@ -256,6 +256,9 @@ export interface TaskAssignment {
   updatedAt?: Timestamp;
 }
 
+export type Bid = TaskBid;
+export type Assignment = TaskAssignment;
+
 export interface SavedTaskItem {
   id: string;
   workerId: string;
@@ -505,7 +508,8 @@ export interface SupportTicket {
   category: SupportCategory;
   subject: string;
   message: string;
-  status: 'open';
+  status: 'open' | 'in_progress' | 'resolved';
+  resolutionNote?: string;
   createdAt?: Timestamp;
 }
 
@@ -607,7 +611,16 @@ export interface PolicyRegistryManifest {
   updatedAt?: Timestamp;
 }
 
-export type EmailDeliveryStatus = 'sent' | 'failed' | 'not_configured';
+export type EmailDeliveryStatus =
+  | 'QUEUED'
+  | 'SENDING'
+  | 'SENT_TO_PROVIDER'
+  | 'DELIVERED'
+  | 'FAILED'
+  | 'RETRYING'
+  | 'sent'
+  | 'failed'
+  | 'not_configured';
 
 export interface CentralEmailSettings {
   id: string;
@@ -626,18 +639,37 @@ export interface CentralEmailSettings {
 
 export interface EmailDeliveryLog {
   id: string;
+  notificationId?: string;
   actorId: string;
+  recipientUid?: string;
   surface: 'website' | 'control_centre';
   category: string;
+  eventType?: string;
+  templateId?: string;
   recipientEmail: string;
   senderEmail: string;
   senderName: string;
   replyToEmail: string;
   subject: string;
   status: EmailDeliveryStatus;
+  retryCount?: number;
   providerMessageId?: string;
+  providerResponse?: string;
   errorMessage?: string;
+  relatedEntityType?: string;
+  relatedEntityId?: string;
+  attemptAtMs?: number;
+  createdAtMs?: number;
+  webhookConfirmedAtMs?: number;
   createdAt?: Timestamp;
+}
+
+export interface EmailTemplatePreviewRecord {
+  id: string;
+  name: string;
+  categoryLabel: string;
+  subject: string;
+  html: string;
 }
 
 export interface EmailServiceStatusResponse {
@@ -916,6 +948,404 @@ export interface SecurityEvent {
   createdAtMs: number;
 }
 
+export type DepartmentId =
+  | 'user_management'
+  | 'client_management'
+  | 'task_monitoring'
+  | 'bids_assignments'
+  | 'finance_control'
+  | 'api_management'
+  | 'activity_logs'
+  | 'platform_settings';
+
+export type StaffPermissionAction =
+  | 'view'
+  | 'create'
+  | 'edit'
+  | 'approve'
+  | 'reject'
+  | 'suspend'
+  | 'revoke'
+  | 'export'
+  | 'manage';
+
+export type StaffStatus =
+  | 'INVITED'
+  | 'PENDING_VERIFICATION'
+  | 'ACTIVE'
+  | 'SUSPENDED'
+  | 'REVOKED';
+
+export type StaffInvitationStatus =
+  | 'INVITED'
+  | 'REGISTRATION_PENDING'
+  | 'ACCOUNT_PENDING_VERIFICATION'
+  | 'WORKPLACE_PENDING_ACTIVATION'
+  | 'ACTIVE'
+  | 'PENDING'
+  | 'CLAIMED_PENDING_APPROVAL'
+  | 'ACTIVATED'
+  | 'REVOKED'
+  | 'EXPIRED';
+
+export type WorkplaceStatus =
+  | 'INVITED'
+  | 'WORKPLACE_PENDING_ACTIVATION'
+  | 'ACTIVE'
+  | 'SUSPENDED'
+  | 'REVOKED'
+  | 'EXPIRED';
+
+export interface StaffInvitationRecord {
+  id: string;
+  token?: string;
+  workplaceId?: string;
+  staffRecordId?: string;
+  staffEmail: string;
+  staffName: string;
+  staffPhone?: string;
+  staffCode?: string;
+  department: DepartmentId;
+  additionalDepartments?: DepartmentId[];
+  roleTitle: string;
+  assignedRole?: string;
+  permissions: StaffPermissionAction[];
+  status: StaffInvitationStatus;
+  invitedBy: string;
+  invitedByEmail?: string;
+  claimedByUid?: string;
+  shareablePath?: string;
+  expiresAtMs: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface StaffMemberRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  phone?: string;
+  staffCode?: string;
+  department: DepartmentId;
+  additionalDepartments?: DepartmentId[];
+  roleTitle: string;
+  permissions: StaffPermissionAction[];
+  status: StaffStatus;
+  invitationId?: string;
+  workplaceId?: string;
+  activatedBy?: string;
+  activatedAtMs?: number;
+  suspendedReason?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  lastLoginAtMs?: number;
+}
+
+export interface StaffWorkplaceRecord {
+  id: string;
+  invitationId: string;
+  staffRecordId?: string;
+  linkedUid?: string | null;
+  occupied: boolean;
+  staffEmail: string;
+  staffName: string;
+  staffPhone?: string;
+  staffCode?: string;
+  department: DepartmentId;
+  departmentLabel: string;
+  workplaceTitle: string;
+  additionalDepartments?: DepartmentId[];
+  roleTitle: string;
+  assignedRole?: string;
+  permissions: StaffPermissionAction[];
+  enabledModules: string[];
+  status: WorkplaceStatus;
+  notes?: string;
+  suspendedReason?: string;
+  expiresAtMs: number;
+  createdBy: string;
+  createdByEmail?: string;
+  activatedBy?: string | null;
+  activatedAtMs?: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface StaffLoginHistoryEntry {
+  id: string;
+  uid: string;
+  email: string;
+  department: string;
+  portal: 'control_centre' | 'department_workplace';
+  ipHint?: string;
+  userAgent?: string;
+  createdAtMs: number;
+}
+
+export interface PlatformGlobalSettings {
+  id: string;
+  siteName: string;
+  tagline: string;
+  logoUrl: string;
+  backgroundUrl?: string;
+  officialEmail: string;
+  supportPhone: string;
+  themeSettings?: {
+    accentColor: 'royal' | 'navy' | 'emerald';
+    compactMode: boolean;
+  };
+  maintenanceMode: {
+    enabled: boolean;
+    headline: string;
+    message: string;
+    estimatedReturn: string;
+  };
+  financeSettings: {
+    platformCommissionPercent: number;
+    minWithdrawalKes: number;
+    defaultCurrency: string;
+  };
+  registrationSettings: {
+    allowWorkerSignup: boolean;
+    allowClientSignup: boolean;
+    requireAdminApproval: boolean;
+  };
+  updatedBy: string;
+  updatedAtMs: number;
+}
+
+export type FileAssetCategory =
+  | 'branding_logo'
+  | 'branding_background'
+  | 'avatar'
+  | 'staff_document'
+  | 'task_attachment'
+  | 'submission_deliverable'
+  | 'finance_receipt'
+  | 'dispute_evidence'
+  | 'report';
+
+export interface FileAssetRecord {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath: string;
+  bucketName?: string;
+  downloadUrl: string;
+  category: FileAssetCategory;
+  visibility?: 'private' | 'workspace' | 'public';
+  uploadedBy: string;
+  uploadedByEmail?: string;
+  relatedEntityType?: string;
+  relatedEntityId?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SystemHealthReport {
+  ok: boolean;
+  checkedAt: string;
+  maintenanceModeEnabled: boolean;
+  firebaseAdmin: {
+    intendedProjectId: string;
+    activeProjectId: string;
+    activeDatabaseId: string;
+    storageBucket?: string;
+    matchesIntendedProject: boolean;
+    configuredViaEnv: boolean;
+    credentialSource?: string;
+    hasExplicitServiceAccountJson: boolean;
+    hasSplitEnvCredentials?: boolean;
+    status: 'connected' | 'permission_denied' | 'credentials_missing' | 'error';
+    firestoreReadable: boolean;
+    firestoreWritable?: boolean | null;
+    storageBucketAccessible?: boolean | null;
+    detail: string;
+  };
+  firebaseAuth?: {
+    available: boolean;
+    status: 'connected' | 'error';
+    detail: string;
+    sampledUsers?: number;
+  };
+  storage: {
+    configured: boolean;
+    bucketName: string;
+    accessible?: boolean | null;
+    status: 'configured' | 'not_configured' | 'error';
+  };
+  staffApi?: {
+    available: boolean;
+    route: string;
+  };
+  userApi?: {
+    available: boolean;
+    route: string;
+  };
+  financeApi?: {
+    available: boolean;
+    route: string;
+  };
+  departmentAuthorization?: {
+    enforced: boolean;
+    mode: string;
+    activeStaffCount: number;
+  };
+  vercelDeployment?: {
+    isVercel: boolean;
+    environment: string;
+    region: string;
+    missingServerEnv: string[];
+  };
+  emailService: {
+    configured: boolean;
+    host: string;
+    officialEmail: string;
+    status: 'connected' | 'not_configured';
+  };
+  paymentProviders: Array<{
+    id: string;
+    name: string;
+    statusLabel: string;
+    configured: boolean;
+    connected: boolean;
+    detail: string;
+  }>;
+  reviewEngine: {
+    inFlight: boolean;
+    lastSweep: {
+      ok: boolean;
+      triggerSource: string;
+      ranAt: string;
+      blockedByPermissions: boolean;
+      error?: string;
+      timersChecked: number;
+      autoApprovedCount: number;
+      expiredReservations: number;
+    } | null;
+  };
+  operationsTelemetry: {
+    readable: boolean;
+    webhookEndpointsTotal: number;
+    webhookEndpointsEnabled: number;
+    webhookFailures24h: number;
+    failedWithdrawalsCount: number;
+    securityWarningsCount: number;
+    activeApiKeysCount: number;
+    activeStaffCount: number;
+  };
+}
+
+export interface ConnectedAppRecord {
+  id: string;
+  name: string;
+  appUrl: string;
+  environment: 'production' | 'staging' | 'partner';
+  status: 'active' | 'paused' | 'revoked';
+  scopes: string[];
+  description: string;
+  createdBy: string;
+  lastSyncAtMs?: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string[];
+  rateLimitPerMinute: number;
+  status: 'active' | 'rotated' | 'revoked';
+  createdBy: string;
+  createdByEmail?: string;
+  lastUsedAtMs?: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface WebhookEndpointRecord {
+  id: string;
+  name: string;
+  targetUrl: string;
+  events: string[];
+  enabled: boolean;
+  signingSecretPrefix: string;
+  createdBy: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ApiRequestLogRecord {
+  id: string;
+  keyId?: string;
+  appName?: string;
+  method: string;
+  path: string;
+  statusCode: number;
+  durationMs?: number;
+  detail?: string;
+  createdAtMs: number;
+}
+
+export interface WebhookLogRecord {
+  id: string;
+  webhookId: string;
+  webhookName: string;
+  eventType: string;
+  status: 'delivered' | 'failed' | 'pending';
+  statusCode?: number;
+  errorMessage?: string;
+  createdAtMs: number;
+}
+
+export interface DisputeRecord {
+  id: string;
+  raisedByUid: string;
+  raisedByName: string;
+  raisedByRole: UserRole;
+  againstUid?: string;
+  taskId?: string;
+  taskTitle?: string;
+  assignmentId?: string;
+  submissionId?: string;
+  category: 'payment_dispute' | 'quality_dispute' | 'deadline_dispute' | 'account_complaint' | 'other';
+  subject: string;
+  description: string;
+  amountKes?: number;
+  status: 'open' | 'under_review' | 'resolved' | 'escalated' | 'closed';
+  resolutionNote?: string;
+  resolvedBy?: string;
+  resolvedAtMs?: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export type WorkspacePortalType = 'control_centre' | 'department_workplace' | 'client' | 'worker';
+
+export interface AuthorizedWorkspaceOption {
+  id: WorkspacePortalType;
+  label: string;
+  description: string;
+  department?: DepartmentId;
+}
+
+export interface SessionContextResponse {
+  authenticated: boolean;
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isSuperAdmin: boolean;
+  userRole: UserRole | null;
+  accountStatus: AccountStatus | null;
+  staffProfile: StaffMemberRecord | null;
+  authorizedWorkspaces: AuthorizedWorkspaceOption[];
+  defaultWorkspace: WorkspacePortalType | 'pending_staff' | 'restricted';
+  restrictionReason?: string;
+  iamAvailable: boolean;
+}
+
 export type WorkspaceRoute =
   | 'dashboard'
   // Worker routes
@@ -948,14 +1378,15 @@ export type WorkspaceRoute =
   | 'security'
   | 'my-policies'
   | 'policy-updates'
-  // Super Admin Control Centre
+  // Super Admin & Staff Control Centre Routes (only accessible via authenticated role routing)
   | 'control-centre'
+  | 'staff-workplace'
   | 'admin-operations'
   | 'financial-control'
   | 'policy-control'
   | 'platform-settings';
 
-export type AppRoute = PublicRoute | WorkspaceRoute;
+export type AppRoute = PublicRoute | WorkspaceRoute | 'staff-invite';
 
 export const WORKER_ONLY_ROUTES: WorkspaceRoute[] = [
   'browse-tasks',
@@ -994,6 +1425,7 @@ export const SHARED_WORKSPACE_ROUTES: WorkspaceRoute[] = [
 
 export const ADMIN_ONLY_ROUTES: WorkspaceRoute[] = [
   'control-centre',
+  'staff-workplace',
   'admin-operations',
   'financial-control',
   'policy-control',
@@ -1006,5 +1438,3 @@ export const ALL_WORKSPACE_ROUTES: WorkspaceRoute[] = [
   ...SHARED_WORKSPACE_ROUTES,
   ...ADMIN_ONLY_ROUTES,
 ];
-
-

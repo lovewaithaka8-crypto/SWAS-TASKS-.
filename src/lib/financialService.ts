@@ -5,7 +5,6 @@ import {
   getDoc,
   onSnapshot,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -23,6 +22,7 @@ import {
   DEFAULT_CURRENCIES,
   DEFAULT_INSTITUTIONS,
 } from './financialCatalog';
+import { extractApiErrorMessage, parseJsonApiResponse } from './apiClient';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { generateDocId, pushNotification } from './marketplaceService';
 import {
@@ -424,7 +424,16 @@ export async function deletePayoutAccount(
   const activeDep = withdrawals.some(
     (w) =>
       w.payoutAccountId === accountId &&
-      ['requested', 'pending_verification', 'approved', 'processing'].includes(w.status)
+      [
+        'requested',
+        'pending_verification',
+        'approved',
+        'processing',
+        'PENDING_ADMIN_APPROVAL',
+        'APPROVED_FOR_PAYMENT',
+        'PROCESSING',
+        'ON_HOLD',
+      ].includes(w.status)
   );
   if (activeDep) {
     throw new Error(
@@ -486,6 +495,7 @@ export async function submitFinancialWithdrawal(params: {
   const res = await fetch('/api/withdrawals/request', {
     method: 'POST',
     headers: {
+      Accept: 'application/json',
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
@@ -507,13 +517,14 @@ export async function submitFinancialWithdrawal(params: {
     }),
   });
 
-  const payload = (await res.json().catch(() => ({}))) as {
+  const rawPayload = await parseJsonApiResponse<{
     withdrawalId?: string;
     reference?: string;
-    error?: string;
-  };
-  if (!res.ok || !payload.withdrawalId) {
-    throw new Error(payload.error || 'Unable to submit withdrawal request.');
+    data?: { withdrawalId?: string; reference?: string };
+  }>(res, '/api/withdrawals/request');
+  const payload = rawPayload.data?.withdrawalId ? rawPayload.data : rawPayload;
+  if (!payload.withdrawalId) {
+    throw new Error('Unable to submit withdrawal request.');
   }
 
   const id = payload.withdrawalId;
@@ -568,14 +579,12 @@ export async function cancelWithdrawalRequest(
   const res = await fetch(`/api/withdrawals/${encodeURIComponent(withdrawal.id)}/cancel`, {
     method: 'POST',
     headers: {
+      Accept: 'application/json',
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
   });
-  const payload = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) {
-    throw new Error(payload.error || 'Unable to cancel withdrawal request.');
-  }
+  await parseJsonApiResponse(res, `/api/withdrawals/${encodeURIComponent(withdrawal.id)}/cancel`);
 }
 
 // --- Super Admin Operations ---
@@ -646,12 +655,11 @@ export async function adminReviewWithdrawal(params: {
   reviewNotes?: string;
 }): Promise<void> {
   const { withdrawal, nextStatus } = params;
-  const currency = (withdrawal.currency || 'KES').toUpperCase();
   const provRef = cleanText(params.providerReference || '', 128);
   const txHash = cleanText(params.txHash || '', 160);
   const notes = cleanText(params.reviewNotes || '', 400);
 
-  if (nextStatus === 'paid') {
+  if (nextStatus === 'paid' || nextStatus === 'PAID') {
     if (withdrawal.category === 'cryptocurrency' && !txHash && !provRef) {
       throw new Error(
         'Recording a paid crypto withdrawal requires a real blockchain transaction hash (txHash) or verified merchant reference.'
@@ -664,99 +672,51 @@ export async function adminReviewWithdrawal(params: {
     }
   }
 
-  try {
-    await runTransaction(db, async (tx) => {
-      const wdRef = doc(db, 'withdrawals', withdrawal.id);
-      const wdSnap = await tx.get(wdRef);
-      if (!wdSnap.exists()) throw new Error('Withdrawal record not found.');
-      const current = wdSnap.data() as WithdrawalRequest;
-
-      if (current.status === 'paid' && nextStatus === 'paid') {
-        throw new Error('This withdrawal has already been marked paid.');
-      }
-
-      const updatePayload: Record<string, unknown> = {
-        status: nextStatus,
-        providerStatus: nextStatus === 'paid' ? 'settled_confirmed' : `admin_${nextStatus}`,
-        updatedAt: serverTimestamp(),
-      };
-      if (provRef) updatePayload.providerReference = provRef;
-      if (txHash) updatePayload.txHash = txHash;
-      if (notes) updatePayload.reviewNotes = notes;
-
-      if (nextStatus === 'paid') {
-        const walletRef = doc(db, 'wallets', current.userId);
-        const walletSnap = await tx.get(walletRef);
-        if (!walletSnap.exists()) throw new Error('User wallet not found.');
-        const wData = walletSnap.data() as WalletAccount;
-        const balances = { ...(wData.balancesByCurrency || {}) };
-        const currBal =
-          currency === 'KES'
-            ? Number(balances.KES ?? wData.availableKes ?? 0)
-            : Number(balances[currency] ?? 0);
-
-        if (currBal < current.amountKes) {
-          throw new Error(
-            `Insufficient wallet ${currency} balance (${currBal}) to finalize ${current.amountKes} payout.`
-          );
-        }
-
-        const nextBal = Math.max(0, currBal - current.amountKes);
-        balances[currency] = nextBal;
-
-        tx.update(walletRef, {
-          availableKes: currency === 'KES' ? nextBal : Number(wData.availableKes || 0),
-          balancesByCurrency: balances,
-          updatedAt: serverTimestamp(),
-        });
-
-        const confTxId = generateDocId('txconf');
-        tx.set(doc(db, 'transactions', confTxId), {
-          userId: current.userId,
-          counterpartyId: 'swas_finance',
-          assignmentId: withdrawal.id,
-          taskTitle: cleanText(`Payout Settled · ${current.institutionName || current.method}`, 120),
-          kind: 'payment_confirmation',
-          amountKes: current.netAmount ?? current.amountKes,
-          currency,
-          status: 'verified_settled',
-          reference: current.reference || withdrawal.id,
-          provider: current.institutionId || current.method,
-          providerReference: provRef || txHash,
-          withdrawalId: withdrawal.id,
-          auditNote: cleanText(notes || `Settled by ${params.adminEmail || params.adminUid}`, 300),
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      tx.update(wdRef, updatePayload);
-    });
-
-    await writeFinancialAuditLog({
-      actorId: params.adminUid,
-      actorEmail: params.adminEmail,
-      action: `withdrawal_${nextStatus}`,
-      targetType: 'withdrawal',
-      targetId: withdrawal.id,
-      currency,
-      amount: withdrawal.amountKes,
-      details: `Updated withdrawal ${withdrawal.reference || withdrawal.id} to ${nextStatus}. ${
-        provRef ? `Ref: ${provRef}. ` : ''
-      }${txHash ? `TxHash: ${txHash}. ` : ''}${notes}`,
-    });
-
-    await pushNotification({
-      userId: withdrawal.userId,
-      actorId: params.adminUid,
-      type: 'payment_update',
-      title: `Withdrawal ${withdrawal.reference || withdrawal.id} ${nextStatus.toUpperCase()}`,
-      body: `Status updated to ${nextStatus.replace('_', ' ')}${provRef ? ` · Ref: ${provRef}` : ''}.`,
-      linkRoute: 'withdrawals',
-    });
-  } catch (error) {
-    if (error instanceof Error) throw error;
-    handleFirestoreError(error, OperationType.UPDATE, `withdrawals/${withdrawal.id}`);
+  const actionMap: Record<
+    string,
+    'approve_for_payment' | 'mark_processing' | 'mark_paid' | 'reject' | 'hold' | 'requeue'
+  > = {
+    approved: 'approve_for_payment',
+    APPROVED_FOR_PAYMENT: 'approve_for_payment',
+    processing: 'mark_processing',
+    PROCESSING: 'mark_processing',
+    paid: 'mark_paid',
+    PAID: 'mark_paid',
+    rejected: 'reject',
+    REJECTED: 'reject',
+    ON_HOLD: 'hold',
+    requested: 'requeue',
+    PENDING_ADMIN_APPROVAL: 'requeue',
+  };
+  const action = actionMap[nextStatus];
+  if (!action) {
+    throw new Error(`Unsupported withdrawal transition: ${nextStatus}`);
   }
+  if (action === 'reject' && notes.length < 3) {
+    throw new Error('Provide a clear rejection reason in Review Notes before rejecting.');
+  }
+  if (!auth.currentUser) {
+    throw new Error('Administrator authentication is required.');
+  }
+
+  const token = await auth.currentUser.getIdToken();
+  const url = `/api/admin/withdrawals/${encodeURIComponent(withdrawal.id)}/review`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      action,
+      ...(provRef ? { providerReference: provRef } : {}),
+      ...(txHash ? { txHash } : {}),
+      ...(notes ? { reviewNotes: notes } : {}),
+      ...(action === 'reject' ? { rejectionReason: notes } : {}),
+    }),
+  });
+  await parseJsonApiResponse(resp, url);
 }
 
 export async function adminSettlePendingTransaction(params: {
@@ -769,64 +729,25 @@ export async function adminSettlePendingTransaction(params: {
   if (refCode.length < 3) {
     throw new Error('Provide a verified payment receipt or bank settlement reference.');
   }
-  const currency = (params.transaction.currency || 'KES').toUpperCase();
-
-  try {
-    await runTransaction(db, async (tx) => {
-      const txRef = doc(db, 'transactions', params.transaction.id);
-      const txSnap = await tx.get(txRef);
-      if (!txSnap.exists()) throw new Error('Transaction record not found.');
-      const cur = txSnap.data() as LedgerTransaction;
-      if (cur.status === 'verified_settled') {
-        throw new Error('Transaction is already verified and settled.');
-      }
-
-      if (cur.kind === 'earning' || cur.kind === 'adjustment' || cur.kind === 'refund') {
-        const walletRef = doc(db, 'wallets', cur.userId);
-        const wSnap = await tx.get(walletRef);
-        if (wSnap.exists()) {
-          const wData = wSnap.data() as WalletAccount;
-          const balances = { ...(wData.balancesByCurrency || {}) };
-          const existingBal =
-            currency === 'KES'
-              ? Number(balances.KES ?? wData.availableKes ?? 0)
-              : Number(balances[currency] ?? 0);
-          const nextBal = existingBal + Number(cur.amountKes || 0);
-          balances[currency] = nextBal;
-
-          tx.update(walletRef, {
-            availableKes: currency === 'KES' ? nextBal : Number(wData.availableKes || 0),
-            balancesByCurrency: balances,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-
-      tx.update(txRef, {
-        status: 'verified_settled',
-        provider: 'admin_reconciled',
-        providerReference: refCode,
-        auditNote: cleanText(`Confirmed by ${params.adminEmail || params.adminUid}`, 300),
-      });
-    });
-
-    await writeFinancialAuditLog({
-      actorId: params.adminUid,
-      actorEmail: params.adminEmail,
-      action: 'settle_ledger_transaction',
-      targetType: 'wallet',
-      targetId: params.transaction.userId,
-      currency,
-      amount: params.transaction.amountKes,
-      details: `Settled ${params.transaction.kind} transaction ${params.transaction.reference} (${formatCurrency(
-        params.transaction.amountKes,
-        currency
-      )}) with ref ${refCode}.`,
-    });
-  } catch (error) {
-    if (error instanceof Error) throw error;
-    handleFirestoreError(error, OperationType.UPDATE, `transactions/${params.transaction.id}`);
+  if (!auth.currentUser) {
+    throw new Error('Administrator authentication is required.');
   }
+
+  const token = await auth.currentUser.getIdToken();
+  const url = `/api/admin/transactions/${encodeURIComponent(params.transaction.id)}/settle`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      providerReference: refCode,
+      note: `Confirmed by ${params.adminEmail || params.adminUid}`,
+    }),
+  });
+  await parseJsonApiResponse(resp, url);
 }
 
 // --- Backend Provider APIs ---
@@ -835,15 +756,20 @@ export async function fetchProviderStatuses(
   verify = false
 ): Promise<ProviderIntegrationStatus[]> {
   const token = await user.getIdToken();
-  const resp = await fetch(`/api/financial/providers/status${verify ? '?verify=true' : ''}`, {
+  const url = `/api/financial/providers/status${verify ? '?verify=true' : ''}`;
+  const resp = await fetch(url, {
     method: 'GET',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
   });
-  const data = (await resp.json()) as { providers?: ProviderIntegrationStatus[]; error?: string };
-  if (!resp.ok || !data.providers) {
-    throw new Error(data.error || 'Unable to inspect payment provider status.');
+  const parsed = await parseJsonApiResponse<{
+    providers?: ProviderIntegrationStatus[];
+    data?: { providers?: ProviderIntegrationStatus[] };
+  }>(resp, url);
+  const providers = parsed.providers || parsed.data?.providers;
+  if (!providers) {
+    throw new Error('Unable to inspect payment provider status.');
   }
-  return data.providers;
+  return providers;
 }
 
 export async function dispatchAutomatedPayout(
@@ -869,11 +795,17 @@ export async function dispatchAutomatedPayout(
     },
     body: JSON.stringify(payload),
   });
-  return (await resp.json()) as {
-    dispatched: boolean;
-    status: string;
+  const raw = (await resp.json().catch(() => ({}))) as {
+    dispatched?: boolean;
+    status?: string;
     providerReference?: string;
-    error?: string;
+    error?: unknown;
+  };
+  return {
+    dispatched: Boolean(raw.dispatched),
+    status: raw.status || (resp.ok ? 'queued' : 'failed'),
+    providerReference: raw.providerReference,
+    error: raw.error ? extractApiErrorMessage(raw, 'Unable to dispatch payout.') : undefined,
   };
 }
 

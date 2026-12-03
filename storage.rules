@@ -11,29 +11,102 @@ service firebase.storage {
 
     function isAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'lovewaithaka8@gmail.com'
+        request.auth.token.email in ['sswastasksorg@gmail.com', 'lovewaithaka8@gmail.com'] ||
+        request.auth.token.superAdmin == true ||
+        request.auth.token.role == 'super_admin'
       );
     }
 
-    function isAllowedSubmissionFile() {
-      return request.resource != null
-        && request.resource.size > 0
-        && request.resource.size <= 10 * 1024 * 1024
-        && (
-          request.resource.contentType == 'application/pdf' ||
-          request.resource.contentType == 'application/msword' ||
-          request.resource.contentType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-          request.resource.contentType == 'image/png' ||
-          request.resource.contentType == 'image/jpeg' ||
-          request.resource.contentType == 'image/webp'
-        );
+    function isStaffToken() {
+      return isSignedIn() && (
+        isAdmin() ||
+        request.auth.token.role == 'staff'
+      );
     }
 
-    match /submissions/{userId}/{submissionId}/{fileName} {
+    function isImageAsset(maxBytes) {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= maxBytes
+        && request.resource.contentType in [
+          'image/png',
+          'image/jpeg',
+          'image/webp',
+          'image/svg+xml',
+          'image/gif'
+        ];
+    }
+
+    function isAllowedDocumentOrImage(maxBytes) {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= maxBytes
+        && request.resource.contentType in [
+          'application/pdf',
+          'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'image/png',
+          'image/jpeg',
+          'image/webp',
+          'text/plain',
+          'text/csv'
+        ];
+    }
+
+    // Public platform branding logos and hero backgrounds
+    match /branding/{fileName} {
+      allow read: if true;
+      allow write: if isStaffToken() && isImageAsset(5 * 1024 * 1024);
+    }
+
+    // Authenticated user profile avatars
+    match /avatars/{userId}/{fileName} {
+      allow read: if request.auth != null;
+      allow write: if isSignedIn()
+        && (request.auth.uid == userId || isAdmin())
+        && isImageAsset(2 * 1024 * 1024);
+    }
+
+    // Staff verification / HR / onboarding documents
+    match /staff/{userId}/{fileName} {
       allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
       allow write: if isSignedIn()
-        && request.auth.uid == userId
-        && isAllowedSubmissionFile();
+        && (request.auth.uid == userId || isAdmin())
+        && isAllowedDocumentOrImage(10 * 1024 * 1024);
+    }
+
+    // Client task briefs and attachments
+    match /tasks/{taskId}/{fileName} {
+      allow read: if request.auth != null;
+      allow write: if isSignedIn() && isAllowedDocumentOrImage(10 * 1024 * 1024);
+    }
+
+    // Worker task submission deliverables
+    match /submissions/{userId}/{submissionId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isStaffToken());
+      allow write: if isSignedIn()
+        && (request.auth.uid == userId || isAdmin())
+        && isAllowedDocumentOrImage(10 * 1024 * 1024);
+    }
+
+    // Finance proofs, payout receipts, and verification statements
+    match /finance/{userId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isStaffToken());
+      allow write: if isSignedIn()
+        && (request.auth.uid == userId || isAdmin())
+        && isAllowedDocumentOrImage(10 * 1024 * 1024);
+    }
+
+    // Dispute resolution evidence
+    match /disputes/{disputeId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isAllowedDocumentOrImage(10 * 1024 * 1024);
+    }
+
+    // Admin CSV / audit / operational report exports
+    match /reports/{reportId}/{fileName} {
+      allow read: if isStaffToken();
+      allow write: if isStaffToken() && isAllowedDocumentOrImage(25 * 1024 * 1024);
     }
   }
 }

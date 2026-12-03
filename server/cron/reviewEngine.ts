@@ -17,6 +17,14 @@ export interface MaintenanceSweepSummary {
 }
 
 let sweepInFlight = false;
+let lastSweepSummary: MaintenanceSweepSummary | null = null;
+
+export function getLastSweepTelemetry() {
+  return {
+    inFlight: sweepInFlight,
+    lastSweep: lastSweepSummary,
+  };
+}
 
 export async function getAutoApprovalConfig() {
   const snap = await adminDb.collection('adminSettings').doc('autoApproval').get();
@@ -176,7 +184,13 @@ export async function runScheduledMaintenanceSweep(
           continue;
         }
 
-        type AutoEmailOutcome = { to: string; taskTitle: string; rewardKes: number };
+        type AutoEmailOutcome = {
+          userId: string;
+          submissionId: string;
+          to: string;
+          taskTitle: string;
+          rewardKes: number;
+        };
         const txResult = await adminDb.runTransaction<{ executed: boolean; outcomeEmail: AutoEmailOutcome | null }>(async (tx) => {
           const freshTimerSnap = await tx.get(timerDoc.ref);
           if (!freshTimerSnap.exists || freshTimerSnap.data()?.status !== 'ARMED') {
@@ -414,6 +428,8 @@ export async function runScheduledMaintenanceSweep(
           return {
             executed: true,
             outcomeEmail: {
+              userId,
+              submissionId,
               to: String(sub.userEmail || userData.email || ''),
               taskTitle: String(sub.taskTitle || 'Task'),
               rewardKes,
@@ -427,9 +443,23 @@ export async function runScheduledMaintenanceSweep(
           if (outcomeEmail?.to) {
             void sendOperationalEmailBestEffort({
               to: outcomeEmail.to,
+              recipientUid: outcomeEmail.userId,
+              templateId: 'wallet_transaction',
+              eventType: 'submission_auto_approved',
+              channel: 'payments',
               subject: `[SWAS TASKS] Submission Approved & Wallet Credited (+KES ${outcomeEmail.rewardKes})`,
               categoryLabel: 'Payment & Review Confirmation',
-              bodyText: `Your submission for "${outcomeEmail.taskTitle}" passed the 90-minute review window (REVIEW DEADLINE REACHED) and KES ${outcomeEmail.rewardKes} has been credited to your available balance.`,
+              bodyText: `Your submission for "${outcomeEmail.taskTitle}" passed the 90-minute review window and KES ${outcomeEmail.rewardKes} has been credited to your available SWAS wallet balance.`,
+              details: [
+                { label: 'Task', value: outcomeEmail.taskTitle },
+                { label: 'Amount Credited', value: `KES ${outcomeEmail.rewardKes}` },
+                { label: 'Settlement Status', value: 'AUTO_APPROVED' },
+              ],
+              ctaLabel: 'Open My Wallet',
+              ctaUrl: '/?page=wallet',
+              dedupeKey: `auto_approve:${outcomeEmail.submissionId}`,
+              relatedEntityType: 'submission',
+              relatedEntityId: outcomeEmail.submissionId,
             });
           }
         } else {
@@ -438,7 +468,7 @@ export async function runScheduledMaintenanceSweep(
       }
     }
 
-    return {
+    const summary: MaintenanceSweepSummary = {
       ok: true,
       triggerSource,
       ranAt,
@@ -450,9 +480,11 @@ export async function runScheduledMaintenanceSweep(
       autoApprovedCount,
       skippedOrBlockedTimers,
     };
+    lastSweepSummary = summary;
+    return summary;
   } catch (err) {
     const blocked = isPermissionDeniedError(err);
-    return {
+    const summary: MaintenanceSweepSummary = {
       ok: false,
       triggerSource,
       ranAt,
@@ -465,6 +497,8 @@ export async function runScheduledMaintenanceSweep(
       autoApprovedCount,
       skippedOrBlockedTimers,
     };
+    lastSweepSummary = summary;
+    return summary;
   } finally {
     sweepInFlight = false;
   }

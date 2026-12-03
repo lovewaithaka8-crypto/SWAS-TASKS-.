@@ -4,14 +4,38 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { MailCheck, ShieldCheck } from 'lucide-react';
+import { MailCheck, ShieldCheck, Wrench } from 'lucide-react';
+import { ControlCentrePortal } from './components/ControlCentrePortal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { Navbar } from './components/Navbar';
 import { PublicPages } from './components/PublicPages';
+import {
+  PendingStaffVerificationScreen,
+  RestrictedAccountScreen,
+  StaffInviteRegistrationPage,
+} from './components/StaffInvitePages';
 import { TaskDetailModal } from './components/TaskDetailModal';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { buildDefaultPlatformSettings } from './lib/controlCentreCatalog';
+import {
+  fetchPublicPlatformSettings,
+  subscribeAllAssignmentsAdmin,
+  subscribeAllBidsAdmin,
+  subscribeAllDisputesAdmin,
+  subscribeAllStaffInvitations,
+  subscribeAllStaffMembers,
+  subscribeAllStaffWorkplaces,
+  subscribeAllSupportTicketsAdmin,
+  subscribeApiKeysAdmin,
+  subscribeApiRequestLogsAdmin,
+  subscribeConnectedAppsAdmin,
+  subscribePlatformGlobalSettings,
+  subscribeStaffLoginHistory,
+  subscribeWebhookEndpointsAdmin,
+  subscribeWebhookLogsAdmin,
+} from './lib/controlCentreService';
 import {
   buildDefaultCentralEmailSettings,
   subscribeCentralEmailSettings,
@@ -83,10 +107,17 @@ import {
   type AccountApplicationRecord,
   type AdminAutoApprovalSettings,
   type Announcement,
+  type ApiKeyRecord,
+  type ApiRequestLogRecord,
   type AppNotification,
   type AppRoute,
+  type Assignment,
+  type Bid,
   type CentralEmailSettings,
+  type ConnectedAppRecord,
   type Conversation,
+  type DepartmentId,
+  type DisputeRecord,
   type EmailDeliveryLog,
   type FinancialAuditLog,
   type FinancialPlatformConfig,
@@ -94,6 +125,7 @@ import {
   type MarketplaceTask,
   type OperationalAuditLog,
   type PayoutAccount,
+  type PlatformGlobalSettings,
   type PolicyAcceptanceRecord,
   type PolicyCategory,
   type PolicyDocument,
@@ -102,6 +134,10 @@ import {
   type PublicRoute,
   type SavedTaskItem,
   type SecurityEvent,
+  type StaffInvitationRecord,
+  type StaffLoginHistoryEntry,
+  type StaffMemberRecord,
+  type StaffWorkplaceRecord,
   type SupportTicket,
   type TaskApprovalTimer,
   type TaskAssignment,
@@ -116,6 +152,8 @@ import {
   type UserRole,
   type WalletAccount,
   type WalletLedgerEntry,
+  type WebhookEndpointRecord,
+  type WebhookLogRecord,
   type WithdrawalRequest,
   type WorkspaceRoute,
 } from './types/marketplace';
@@ -139,15 +177,29 @@ function isWorkspaceRoute(route: AppRoute): route is WorkspaceRoute {
   return ALL_WORKSPACE_ROUTES.includes(route as WorkspaceRoute);
 }
 
-function parseLocation(): { route: AppRoute; policySlug: string | null } {
+function parseLocation(): { route: AppRoute; policySlug: string | null; inviteToken: string | null } {
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   const cleanedHash = window.location.hash.replace(/^#\/?/, '').trim();
+  const searchParams = new URLSearchParams(window.location.search);
+  const queryInvite = searchParams.get('invite')?.trim() || null;
+
+  if (queryInvite) {
+    return { route: 'home', policySlug: null, inviteToken: queryInvite };
+  }
+
+  if (pathname.startsWith('/invite/')) {
+    const tokenPart = pathname.slice('/invite/'.length).replace(/^\/+/, '').trim();
+    if (tokenPart) {
+      return { route: 'home', policySlug: null, inviteToken: decodeURIComponent(tokenPart) };
+    }
+  }
 
   if (pathname === '/policies' || pathname.startsWith('/policies/')) {
     const slugPart = pathname.slice('/policies'.length).replace(/^\/+/, '');
     return {
       route: 'policies',
       policySlug: slugPart ? normalizePolicySlug(slugPart) : null,
+      inviteToken: null,
     };
   }
 
@@ -156,24 +208,81 @@ function parseLocation(): { route: AppRoute; policySlug: string | null } {
     return {
       route: 'policies',
       policySlug: slugPart ? normalizePolicySlug(slugPart) : null,
+      inviteToken: null,
     };
   }
 
-  if (!cleanedHash) return { route: 'home', policySlug: null };
+  if (!cleanedHash) return { route: 'home', policySlug: null, inviteToken: null };
   if (ALL_WORKSPACE_ROUTES.includes(cleanedHash as WorkspaceRoute)) {
-    return { route: cleanedHash as WorkspaceRoute, policySlug: null };
+    return { route: cleanedHash as WorkspaceRoute, policySlug: null, inviteToken: null };
   }
   if (PUBLIC_ROUTES.includes(cleanedHash as PublicRoute)) {
-    if (cleanedHash === 'terms') return { route: 'policies', policySlug: 'terms-and-conditions' };
-    if (cleanedHash === 'privacy') return { route: 'policies', policySlug: 'privacy' };
-    if (cleanedHash === 'refund') return { route: 'policies', policySlug: 'refund' };
-    return { route: cleanedHash as PublicRoute, policySlug: null };
+    if (cleanedHash === 'terms') return { route: 'policies', policySlug: 'terms-and-conditions', inviteToken: null };
+    if (cleanedHash === 'privacy') return { route: 'policies', policySlug: 'privacy', inviteToken: null };
+    if (cleanedHash === 'refund') return { route: 'policies', policySlug: 'refund', inviteToken: null };
+    return { route: cleanedHash as PublicRoute, policySlug: null, inviteToken: null };
   }
-  return { route: 'home', policySlug: null };
+  return { route: 'home', policySlug: null, inviteToken: null };
 }
 
 function toHashString(route: AppRoute): string {
   return route === 'home' ? '#/' : `#/${route}`;
+}
+
+function MaintenanceModeScreen({
+  platformSettings,
+  isSignedIn,
+  onSignIn,
+  onSignOut,
+}: {
+  platformSettings: PlatformGlobalSettings;
+  isSignedIn: boolean;
+  onSignIn: () => void;
+  onSignOut: () => void;
+}) {
+  return (
+    <div className="min-h-screen bg-[#f3f6fa] flex items-center justify-center px-5 py-10">
+      <div className="max-w-lg w-full swas-card rounded-[16px] p-8 space-y-4 text-center">
+        <div className="w-12 h-12 rounded-[12px] bg-[#e9f2ff] text-[#1265c8] flex items-center justify-center mx-auto">
+          <Wrench className="w-6 h-6" />
+        </div>
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1265c8]">
+          {platformSettings.siteName} · Scheduled Maintenance
+        </p>
+        <h1 className="swas-heading-page text-[#172b46]">
+          {platformSettings.maintenanceMode.headline || 'Platform maintenance in progress'}
+        </h1>
+        <p className="swas-body text-[#42556f]">
+          {platformSettings.maintenanceMode.message ||
+            'SWAS TASKS is performing scheduled platform maintenance. Please check back shortly.'}
+        </p>
+        {platformSettings.maintenanceMode.estimatedReturn && (
+          <p className="text-[12px] font-medium text-[#5b6d85]">
+            Estimated Return: {platformSettings.maintenanceMode.estimatedReturn}
+          </p>
+        )}
+        <div className="pt-3 flex flex-wrap items-center justify-center gap-3">
+          {!isSignedIn ? (
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="px-4 py-2 rounded-[9px] border border-[#dce5f0] bg-white text-[13px] font-semibold text-[#172b46] hover:border-[#1265c8] cursor-pointer"
+            >
+              Account Sign In
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="px-4 py-2 rounded-[9px] border border-[#dce5f0] bg-white text-[13px] font-semibold text-[#d34552] cursor-pointer"
+            >
+              Sign Out
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function EmailVerificationGate({ onSignOut }: { onSignOut: () => void }) {
@@ -535,15 +644,24 @@ function AppRouter() {
     firebaseUser,
     userPrivate,
     isSuperAdmin,
+    staffProfile,
+    defaultPortal,
+    activeWorkspace,
+    restrictionReason,
     profileLoaded,
     needsOnboarding,
     authReady,
+    refreshSessionContext,
     logout,
   } = useAuth();
 
   const initialLocation = useMemo(() => parseLocation(), []);
   const [route, setRoute] = useState<AppRoute>(initialLocation.route);
   const [activePolicySlug, setActivePolicySlug] = useState<string | null>(initialLocation.policySlug);
+  const [inviteToken, setInviteToken] = useState<string | null>(initialLocation.inviteToken);
+  const [platformSettings, setPlatformSettings] = useState<PlatformGlobalSettings>(() =>
+    buildDefaultPlatformSettings()
+  );
   const [publicTasks, setPublicTasks] = useState<MarketplaceTask[]>([]);
   const [tasksLoading, setTasksLoading] = useState(true);
   const [selectedTask, setSelectedTask] = useState<MarketplaceTask | null>(null);
@@ -602,7 +720,7 @@ function AppRouter() {
     updatedAtMs: 0,
   });
 
-  // Super Admin Operational Centre state
+  // Super Admin & Department Control Centre state
   const [adminTasks, setAdminTasks] = useState<MarketplaceTask[]>([]);
   const [adminTaskCategories, setAdminTaskCategories] = useState<TaskCategoryConfig[]>([]);
   const [adminSubmissions, setAdminSubmissions] = useState<TaskSubmission[]>([]);
@@ -615,12 +733,26 @@ function AppRouter() {
   const [adminWalletLedger, setAdminWalletLedger] = useState<WalletLedgerEntry[]>([]);
   const [adminCorrections, setAdminCorrections] = useState<TaskCorrection[]>([]);
   const [adminAnnouncements, setAdminAnnouncements] = useState<Announcement[]>([]);
+  const [staffMembers, setStaffMembers] = useState<StaffMemberRecord[]>([]);
+  const [staffInvitations, setStaffInvitations] = useState<StaffInvitationRecord[]>([]);
+  const [staffWorkplaces, setStaffWorkplaces] = useState<StaffWorkplaceRecord[]>([]);
+  const [staffLoginHistory, setStaffLoginHistory] = useState<StaffLoginHistoryEntry[]>([]);
+  const [allBids, setAllBids] = useState<Bid[]>([]);
+  const [allAssignments, setAllAssignments] = useState<Assignment[]>([]);
+  const [allSupportTickets, setAllSupportTickets] = useState<SupportTicket[]>([]);
+  const [allDisputes, setAllDisputes] = useState<DisputeRecord[]>([]);
+  const [connectedApps, setConnectedApps] = useState<ConnectedAppRecord[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
+  const [webhookEndpoints, setWebhookEndpoints] = useState<WebhookEndpointRecord[]>([]);
+  const [apiRequestLogs, setApiRequestLogs] = useState<ApiRequestLogRecord[]>([]);
+  const [webhookLogs, setWebhookLogs] = useState<WebhookLogRecord[]>([]);
 
   useEffect(() => {
     const syncFromUrl = () => {
       const parsed = parseLocation();
       setRoute(parsed.route);
       setActivePolicySlug(parsed.policySlug);
+      setInviteToken(parsed.inviteToken);
     };
     window.addEventListener('hashchange', syncFromUrl);
     window.addEventListener('popstate', syncFromUrl);
@@ -629,6 +761,18 @@ function AppRouter() {
       window.removeEventListener('popstate', syncFromUrl);
     };
   }, []);
+
+  useEffect(() => {
+    void fetchPublicPlatformSettings().then(setPlatformSettings);
+    return subscribePlatformGlobalSettings(setPlatformSettings);
+  }, []);
+
+  useEffect(() => {
+    const name = (platformSettings.siteName || 'SWAS TASKS').trim();
+    if (name && document.title && !document.title.includes(name)) {
+      document.title = `${name} — Structured Task Marketplace`;
+    }
+  }, [platformSettings.siteName]);
 
   const openPublicPolicy = (slug?: string | null) => {
     const normalized = slug ? normalizePolicySlug(slug) : null;
@@ -683,6 +827,7 @@ function AppRouter() {
   }, []);
 
   useEffect(() => {
+    if (!authReady) return;
     const unsubCats = subscribePolicyCategories(isSuperAdmin, setCategoryOverrides);
     const unsubPols = subscribePolicies(isSuperAdmin, setPolicyOverrides);
     const unsubReg = subscribePolicyRegistry(setPolicyManifest);
@@ -693,7 +838,7 @@ function AppRouter() {
       unsubReg();
       unsubRevs();
     };
-  }, [isSuperAdmin]);
+  }, [authReady, isSuperAdmin]);
 
   const mergedCatalog = useMemo(
     () =>
@@ -780,8 +925,25 @@ function AppRouter() {
     };
   }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, userPrivate?.role]);
 
+  const isControlOrActiveStaff = Boolean(
+    firebaseUser?.emailVerified && (isSuperAdmin || staffProfile?.status === 'ACTIVE')
+  );
+
+  const activeStaffDepartmentsKey = useMemo(() => {
+    if (isSuperAdmin) return '*';
+    if (!firebaseUser?.emailVerified || staffProfile?.status !== 'ACTIVE') return '';
+    const depts = new Set<string>();
+    if (staffProfile.department) depts.add(staffProfile.department);
+    if (Array.isArray(staffProfile.additionalDepartments)) {
+      for (const d of staffProfile.additionalDepartments) {
+        if (d) depts.add(d);
+      }
+    }
+    return Array.from(depts).sort().join(',');
+  }, [isSuperAdmin, firebaseUser?.emailVerified, staffProfile?.status, staffProfile?.department, staffProfile?.additionalDepartments]);
+
   useEffect(() => {
-    if (!authReady || !firebaseUser || !isSuperAdmin) {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified || !isControlOrActiveStaff) {
       setEmailSettings(buildDefaultCentralEmailSettings());
       setEmailLogs([]);
       setAllWithdrawals([]);
@@ -801,37 +963,166 @@ function AppRouter() {
       setAdminWalletLedger([]);
       setAdminCorrections([]);
       setAdminAnnouncements([]);
+      setStaffMembers([]);
+      setStaffInvitations([]);
+      setStaffWorkplaces([]);
+      setStaffLoginHistory([]);
+      setAllBids([]);
+      setAllAssignments([]);
+      setAllSupportTickets([]);
+      setAllDisputes([]);
+      setConnectedApps([]);
+      setApiKeys([]);
+      setWebhookEndpoints([]);
+      setApiRequestLogs([]);
+      setWebhookLogs([]);
       return;
     }
-    const unsubs = [
-      subscribeCentralEmailSettings(setEmailSettings),
-      subscribeEmailLogs(setEmailLogs),
-      subscribeAllWithdrawals(setAllWithdrawals),
-      subscribeAllTransactions(setAllTransactions),
-      subscribeFinancialAuditLogs(setAuditLogs),
-      subscribeAllPolicyAcceptances(setAllPolicyAcceptances),
-      subscribeRegisteredUsersForAdmin(setRegisteredUsers),
-      subscribeAllTasksAdmin(setAdminTasks),
-      subscribeAllTaskCategoriesAdmin(setAdminTaskCategories),
-      subscribeAllSubmissionsAdmin(setAdminSubmissions),
-      subscribeAllTimersAdmin(setAdminApprovalTimers),
-      subscribeTaskSourcesAdmin(setAdminTaskSources),
-      subscribeTaskSourceImportsAdmin(setAdminSourceImports),
-      subscribeAccountApplicationsAdmin(setAccountApplications),
-      subscribeAllAuditLogsAdmin(setOperationalAuditLogs),
-      subscribeAllSecurityEventsAdmin(setSecurityEvents),
-      subscribeAllWalletLedgerAdmin(setAdminWalletLedger),
-      subscribeAllCorrectionsAdmin(setAdminCorrections),
-      subscribeAllAnnouncementsAdmin(setAdminAnnouncements),
-    ];
+
+    const depts = activeStaffDepartmentsKey === '*'
+      ? null
+      : new Set(activeStaffDepartmentsKey.split(',').filter(Boolean));
+    const canDept = (dept: DepartmentId) => isSuperAdmin || Boolean(depts?.has(dept));
+    const unsubs: Array<() => void> = [];
+
+    if (canDept('platform_settings')) {
+      unsubs.push(subscribeCentralEmailSettings(setEmailSettings));
+    } else {
+      setEmailSettings(buildDefaultCentralEmailSettings());
+    }
+
+    if (canDept('platform_settings') || canDept('activity_logs')) {
+      unsubs.push(subscribeEmailLogs(setEmailLogs));
+    } else {
+      setEmailLogs([]);
+    }
+
+    if (canDept('finance_control')) {
+      unsubs.push(
+        subscribeAllWithdrawals(setAllWithdrawals),
+        subscribeAllTransactions(setAllTransactions),
+        subscribeFinancialAuditLogs(setAuditLogs),
+        subscribeAllWalletLedgerAdmin(setAdminWalletLedger)
+      );
+    } else {
+      setAllWithdrawals([]);
+      setAllTransactions([]);
+      setAuditLogs([]);
+      setAdminWalletLedger([]);
+    }
+
+    if (isSuperAdmin) {
+      unsubs.push(
+        subscribeAllPolicyAcceptances(setAllPolicyAcceptances),
+        subscribeAllAnnouncementsAdmin(setAdminAnnouncements),
+        subscribeAllStaffMembers(setStaffMembers),
+        subscribeAllStaffInvitations(setStaffInvitations),
+        subscribeAllStaffWorkplaces(setStaffWorkplaces)
+      );
+    } else {
+      setAllPolicyAcceptances([]);
+      setAdminAnnouncements([]);
+      setStaffMembers([]);
+      setStaffInvitations([]);
+      setStaffWorkplaces([]);
+    }
+
+    if (canDept('user_management') || canDept('client_management') || canDept('finance_control')) {
+      unsubs.push(subscribeRegisteredUsersForAdmin(setRegisteredUsers));
+    } else {
+      setRegisteredUsers([]);
+    }
+
+    if (canDept('user_management') || canDept('client_management')) {
+      unsubs.push(
+        subscribeAccountApplicationsAdmin(setAccountApplications),
+        subscribeAllSupportTicketsAdmin(setAllSupportTickets)
+      );
+    } else {
+      setAccountApplications([]);
+      setAllSupportTickets([]);
+    }
+
+    if (canDept('task_monitoring') || canDept('bids_assignments') || canDept('client_management')) {
+      unsubs.push(subscribeAllTasksAdmin(setAdminTasks));
+    } else {
+      setAdminTasks([]);
+    }
+
+    if (canDept('task_monitoring')) {
+      unsubs.push(
+        subscribeAllTaskCategoriesAdmin(setAdminTaskCategories),
+        subscribeTaskSourcesAdmin(setAdminTaskSources),
+        subscribeTaskSourceImportsAdmin(setAdminSourceImports)
+      );
+    } else {
+      setAdminTaskCategories([]);
+      setAdminTaskSources([]);
+      setAdminSourceImports([]);
+    }
+
+    if (canDept('task_monitoring') || canDept('bids_assignments')) {
+      unsubs.push(subscribeAllSubmissionsAdmin(setAdminSubmissions));
+    } else {
+      setAdminSubmissions([]);
+    }
+
+    if (canDept('bids_assignments')) {
+      unsubs.push(
+        subscribeAllTimersAdmin(setAdminApprovalTimers),
+        subscribeAllCorrectionsAdmin(setAdminCorrections),
+        subscribeAllBidsAdmin(setAllBids),
+        subscribeAllAssignmentsAdmin(setAllAssignments)
+      );
+    } else {
+      setAdminApprovalTimers([]);
+      setAdminCorrections([]);
+      setAllBids([]);
+      setAllAssignments([]);
+    }
+
+    if (canDept('bids_assignments') || canDept('client_management')) {
+      unsubs.push(subscribeAllDisputesAdmin(setAllDisputes));
+    } else {
+      setAllDisputes([]);
+    }
+
+    if (canDept('activity_logs')) {
+      unsubs.push(
+        subscribeAllAuditLogsAdmin(setOperationalAuditLogs),
+        subscribeAllSecurityEventsAdmin(setSecurityEvents),
+        subscribeStaffLoginHistory(setStaffLoginHistory)
+      );
+    } else {
+      setOperationalAuditLogs([]);
+      setSecurityEvents([]);
+      setStaffLoginHistory([]);
+    }
+
+    if (canDept('api_management')) {
+      unsubs.push(
+        subscribeConnectedAppsAdmin(setConnectedApps),
+        subscribeApiKeysAdmin(setApiKeys),
+        subscribeWebhookEndpointsAdmin(setWebhookEndpoints),
+        subscribeApiRequestLogsAdmin(setApiRequestLogs),
+        subscribeWebhookLogsAdmin(setWebhookLogs)
+      );
+    } else {
+      setConnectedApps([]);
+      setApiKeys([]);
+      setWebhookEndpoints([]);
+      setApiRequestLogs([]);
+      setWebhookLogs([]);
+    }
+
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, firebaseUser?.uid, isSuperAdmin]);
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, isControlOrActiveStaff, isSuperAdmin, activeStaffDepartmentsKey]);
 
   // Role & Auth Route Guards
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || inviteToken) return;
 
     if (!firebaseUser && isWorkspaceRoute(route)) {
       navigate('login');
@@ -843,8 +1134,15 @@ function AppRouter() {
       return;
     }
 
-    if (userPrivate && isWorkspaceRoute(route)) {
-      if (!isSuperAdmin && ADMIN_ONLY_ROUTES.includes(route)) {
+    if (
+      userPrivate &&
+      isWorkspaceRoute(route) &&
+      activeWorkspace !== 'control_centre' &&
+      activeWorkspace !== 'department_workplace'
+    ) {
+      if (route === 'staff-workplace') {
+        navigate('dashboard');
+      } else if (!isSuperAdmin && ADMIN_ONLY_ROUTES.includes(route)) {
         navigate('dashboard');
       } else if (userPrivate.role === 'client' && WORKER_ONLY_ROUTES.includes(route)) {
         navigate('dashboard');
@@ -852,7 +1150,7 @@ function AppRouter() {
         navigate('dashboard');
       }
     }
-  }, [authReady, firebaseUser, userPrivate?.role, isSuperAdmin, route]);
+  }, [authReady, firebaseUser, userPrivate?.role, isSuperAdmin, activeWorkspace, inviteToken, route]);
 
   const handleOpenChat = (convId: string) => {
     setActiveConversationId(convId);
@@ -871,32 +1169,158 @@ function AppRouter() {
 
   const isSavedTask = Boolean(activeTask && savedTasks.some((s) => s.taskId === activeTask.id));
 
+  const handleExitInviteToHome = () => {
+    setInviteToken(null);
+    window.history.replaceState({}, '', '/#/');
+    navigate('home');
+  };
+
+  const handleInviteClaimed = () => {
+    setInviteToken(null);
+    window.history.replaceState({}, '', '/#/dashboard');
+    void refreshSessionContext();
+    navigate('dashboard');
+  };
+
+  if (inviteToken) {
+    return (
+      <StaffInviteRegistrationPage
+        token={inviteToken}
+        onExitToHome={handleExitInviteToHome}
+        onClaimed={handleInviteClaimed}
+      />
+    );
+  }
+
   const workspaceView = isWorkspaceRoute(route);
 
   if (!authReady && workspaceView) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#f3f6fa] text-sm text-[#75869d]">
-        Loading SWAS TASKS workspace...
+        Loading {platformSettings.siteName} workspace...
       </div>
+    );
+  }
+
+  if (workspaceView && firebaseUser && defaultPortal === 'restricted') {
+    return (
+      <RestrictedAccountScreen
+        email={firebaseUser.email}
+        reason={restrictionReason}
+        onSignOut={handleSignOut}
+        onGoHome={() => navigate('home')}
+      />
     );
   }
 
   if (workspaceView && firebaseUser && !firebaseUser.emailVerified) {
     return (
       <div className="min-h-screen flex flex-col">
-        <Navbar currentRoute={route} onNavigate={navigate} />
+        <Navbar currentRoute={route} onNavigate={navigate} platformSettings={platformSettings} />
         <EmailVerificationGate onSignOut={handleSignOut} />
-        <Footer onNavigate={navigate} onOpenPolicy={(slug) => openPublicPolicy(slug)} />
+        <Footer
+          onNavigate={navigate}
+          onOpenPolicy={(slug) => openPublicPolicy(slug)}
+          platformSettings={platformSettings}
+        />
       </div>
+    );
+  }
+
+  if (workspaceView && firebaseUser && defaultPortal === 'pending_staff' && staffProfile) {
+    return (
+      <PendingStaffVerificationScreen
+        staffProfile={staffProfile}
+        onRefresh={refreshSessionContext}
+        onSignOut={handleSignOut}
+        onGoHome={() => navigate('home')}
+      />
+    );
+  }
+
+  if (
+    workspaceView &&
+    firebaseUser &&
+    ((activeWorkspace === 'control_centre' && isSuperAdmin) ||
+      (activeWorkspace === 'department_workplace' && staffProfile?.status === 'ACTIVE'))
+  ) {
+    return (
+      <ControlCentrePortal
+        portalMode={activeWorkspace}
+        platformSettings={platformSettings}
+        onPlatformSettingsUpdated={setPlatformSettings}
+        registeredUsers={registeredUsers}
+        accountApplications={accountApplications}
+        allTasks={adminTasks}
+        taskCategories={adminTaskCategories}
+        taskSources={adminTaskSources}
+        taskSourceImports={adminSourceImports}
+        submissions={adminSubmissions}
+        timers={adminApprovalTimers}
+        corrections={adminCorrections}
+        autoApprovalSettings={autoApprovalSettings}
+        bids={allBids}
+        assignments={allAssignments}
+        allWithdrawals={allWithdrawals}
+        allTransactions={allTransactions}
+        allWalletLedger={adminWalletLedger}
+        financialConfig={financialConfig}
+        financialAuditLogs={auditLogs}
+        emailSettings={emailSettings}
+        emailLogs={emailLogs}
+        policies={mergedCatalog.policies}
+        policyCategories={mergedCatalog.categories}
+        policyRevisions={mergedRevisions}
+        policyManifest={policyManifest}
+        allPolicyAcceptances={allPolicyAcceptances}
+        announcements={adminAnnouncements}
+        operationalAuditLogs={operationalAuditLogs}
+        securityEvents={securityEvents}
+        staffMembers={staffMembers}
+        staffInvitations={staffInvitations}
+        staffWorkplaces={staffWorkplaces}
+        staffLoginHistory={staffLoginHistory}
+        supportTickets={allSupportTickets}
+        disputes={allDisputes}
+        connectedApps={connectedApps}
+        apiKeys={apiKeys}
+        webhookEndpoints={webhookEndpoints}
+        apiRequestLogs={apiRequestLogs}
+        webhookLogs={webhookLogs}
+        onOpenPublicPolicy={openPublicPolicy}
+        onNavigatePublicHome={() => navigate('home')}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  if (
+    platformSettings.maintenanceMode.enabled &&
+    !isControlOrActiveStaff &&
+    route !== 'login' &&
+    route !== 'signup' &&
+    route !== 'forgot-password'
+  ) {
+    return (
+      <MaintenanceModeScreen
+        platformSettings={platformSettings}
+        isSignedIn={Boolean(firebaseUser)}
+        onSignIn={() => navigate('login')}
+        onSignOut={handleSignOut}
+      />
     );
   }
 
   if (workspaceView && firebaseUser && needsOnboarding) {
     return (
       <div className="min-h-screen flex flex-col">
-        <Navbar currentRoute={route} onNavigate={navigate} />
+        <Navbar currentRoute={route} onNavigate={navigate} platformSettings={platformSettings} />
         <RoleOnboardingGate policies={mergedCatalog.policies} />
-        <Footer onNavigate={navigate} onOpenPolicy={(slug) => openPublicPolicy(slug)} />
+        <Footer
+          onNavigate={navigate}
+          onOpenPolicy={(slug) => openPublicPolicy(slug)}
+          platformSettings={platformSettings}
+        />
       </div>
     );
   }
@@ -988,7 +1412,7 @@ function AppRouter() {
 
   return (
     <div className="min-h-screen flex flex-col text-[#172b46]">
-      <Navbar currentRoute={publicRoute} onNavigate={navigate} />
+      <Navbar currentRoute={publicRoute} onNavigate={navigate} platformSettings={platformSettings} />
 
       <main className="flex-1 pb-12">
         <PublicPages
@@ -1000,13 +1424,18 @@ function AppRouter() {
           policyRevisions={mergedRevisions}
           userAcceptances={userAcceptances}
           activePolicySlug={activePolicySlug}
+          platformSettings={platformSettings}
           onOpenPolicy={openPublicPolicy}
           onNavigate={navigate}
           onSelectTask={setSelectedTask}
         />
       </main>
 
-      <Footer onNavigate={navigate} onOpenPolicy={(slug) => openPublicPolicy(slug)} />
+      <Footer
+        onNavigate={navigate}
+        onOpenPolicy={(slug) => openPublicPolicy(slug)}
+        platformSettings={platformSettings}
+      />
 
       <TaskDetailModal
         key={activeTask?.id || 'none'}

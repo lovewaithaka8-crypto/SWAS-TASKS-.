@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -8,10 +8,12 @@ import {
   Gavel,
   MessageSquare,
   PlusCircle,
+  Upload,
   UserCheck,
   Wallet,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { uploadAndRegisterFile } from '../lib/storageService';
 import {
   acceptBidAndCreateAssignment,
   approveAssignmentWork,
@@ -386,8 +388,30 @@ function PostTaskView({
   const [visibility, setVisibility] = useState<TaskVisibility>('public');
   const [initialStatus, setInitialStatus] = useState<'open' | 'paused'>('open');
   const [busy, setBusy] = useState(false);
+  const [uploadingBrief, setUploadingBrief] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [createdId, setCreatedId] = useState<string | null>(null);
+  const briefFileRef = useRef<HTMLInputElement | null>(null);
+
+  const handleUploadBriefFile = async (file: File | undefined) => {
+    if (!file || !firebaseUser) return;
+    setUploadingBrief(true);
+    setErrorMsg(null);
+    try {
+      const asset = await uploadAndRegisterFile({
+        user: firebaseUser,
+        file,
+        category: 'task_attachment',
+        relatedEntityType: 'task',
+        visibility: 'workspace',
+      });
+      setAttachmentUrl(asset.downloadUrl);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to upload brief attachment.');
+    } finally {
+      setUploadingBrief(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -544,9 +568,29 @@ function PostTaskView({
             </div>
 
             <div className="md:col-span-2">
-              <label htmlFor="task-attach" className="block swas-label mb-1.5">
-                Reference Brief / Attachment URL (Optional)
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label htmlFor="task-attach" className="block swas-label">
+                  Reference Brief / Attachment URL (Optional)
+                </label>
+                <div>
+                  <input
+                    ref={briefFileRef}
+                    type="file"
+                    accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.txt,.csv"
+                    className="hidden"
+                    onChange={(e) => void handleUploadBriefFile(e.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingBrief}
+                    onClick={() => briefFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-[#e9f2ff] text-[#1265c8] hover:bg-[#dcebff] text-[12px] font-semibold disabled:opacity-60 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadingBrief ? 'Uploading...' : 'Upload Brief File'}
+                  </button>
+                </div>
+              </div>
               <input
                 id="task-attach"
                 type="url"
@@ -947,8 +991,12 @@ function ReceivedBidsView({
     }
     setOpenProfileWorkerId(workerId);
     if (!(workerId in workerProfiles)) {
-      const profile = await getPublicProfile(workerId);
-      setWorkerProfiles((prev) => ({ ...prev, [workerId]: profile }));
+      try {
+        const profile = await getPublicProfile(workerId);
+        setWorkerProfiles((prev) => ({ ...prev, [workerId]: profile }));
+      } catch (err) {
+        setFeedback(err instanceof Error ? err.message : 'Unable to load worker profile.');
+      }
     }
   };
 
@@ -982,15 +1030,20 @@ function ReceivedBidsView({
 
   const handleMessageWorker = async (bid: TaskBid) => {
     if (!firebaseUser || !userPrivate) return;
-    const convId = await openOrCreateConversation({
-      senderId: firebaseUser.uid,
-      senderName: userPrivate.displayName,
-      recipientId: bid.workerId,
-      recipientName: bid.workerName,
-      taskId: bid.taskId,
-      taskTitle: bid.taskTitle,
-    });
-    onOpenChat(convId);
+    setFeedback(null);
+    try {
+      const convId = await openOrCreateConversation({
+        senderId: firebaseUser.uid,
+        senderName: userPrivate.displayName,
+        recipientId: bid.workerId,
+        recipientName: bid.workerName,
+        taskId: bid.taskId,
+        taskTitle: bid.taskTitle,
+      });
+      onOpenChat(convId);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Unable to open worker chat.');
+    }
   };
 
   return (
@@ -1207,15 +1260,20 @@ function ActiveProjectsView({
 
   const handleMessageWorker = async (asn: TaskAssignment) => {
     if (!firebaseUser || !userPrivate) return;
-    const convId = await openOrCreateConversation({
-      senderId: firebaseUser.uid,
-      senderName: userPrivate.displayName,
-      recipientId: asn.workerId,
-      recipientName: asn.workerName,
-      taskId: asn.taskId,
-      taskTitle: asn.taskTitle,
-    });
-    onOpenChat(convId);
+    setErrorMsg(null);
+    try {
+      const convId = await openOrCreateConversation({
+        senderId: firebaseUser.uid,
+        senderName: userPrivate.displayName,
+        recipientId: asn.workerId,
+        recipientName: asn.workerName,
+        taskId: asn.taskId,
+        taskTitle: asn.taskTitle,
+      });
+      onOpenChat(convId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to open worker chat.');
+    }
   };
 
   return (

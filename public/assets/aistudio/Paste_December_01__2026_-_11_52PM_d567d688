@@ -1,0 +1,1163 @@
+SWAS TASKS — COMPLETE FUNCTIONALITY, COMMAND RESPONSE & SYSTEM REPAIR PROMPT
+MAIN OBJECTIVE
+Perform a complete functionality audit, debugging, repair, and optimization of the entire SWAS TASKS platform.
+Website: https://swas-tasks-org.vercel.app/
+Central Control Centre reference: https://swas-tasks-central-control-centre.vercel.app/
+I want the entire system to work properly. Every command, button, menu, form, tab, link, action, dropdown, notification, and dashboard function must respond correctly and complete its intended task.
+Do not focus on appearance alone. Focus on making the entire application operational, reliable, secure, responsive, and connected to its real backend.
+1. FULL SYSTEM INSPECTION
+Before making changes, inspect the entire existing project.
+Check:
+Every page.
+Every route.
+Every component.
+Every button.
+Every clickable element.
+Every navigation menu.
+Every form.
+Every modal.
+Every dropdown.
+Every tab.
+Every search field.
+Every filter.
+Every database query.
+Every API request.
+Every authentication flow.
+Every Firebase function.
+Every security rule.
+Every loading state.
+Every error handler.
+Every notification.
+Every user action.
+Identify:
+Buttons that do nothing.
+Commands that are not connected.
+Dead links.
+Broken routes.
+Incorrect navigation.
+Forms that do not submit.
+Forms that submit but do not save.
+Data that fails to load.
+Data that is not refreshed.
+Actions that report success without completing.
+Incorrect permissions.
+Runtime errors.
+Console errors.
+Failed API calls.
+Database errors.
+Duplicate records.
+Incorrect calculations.
+UI freezes.
+Unresponsive mobile controls.
+Do not assume a feature works because its page exists.
+2. EVERY BUTTON MUST WORK
+Test every button individually.
+For every button, confirm:
+It responds when clicked.
+It performs its intended action.
+It connects to the correct functionality.
+It validates the action where necessary.
+It updates the database when required.
+It updates the UI after completion.
+It displays success feedback when the action actually succeeds.
+It displays meaningful errors if it fails.
+It prevents accidental duplicate submissions.
+It respects the user's permissions.
+Examples:
+Save → saves the actual changes.
+Update → updates the correct record.
+Delete → deletes or archives the correct record after confirmation.
+Approve → approves the actual request and updates its status.
+Reject → rejects the request and records the reason where required.
+Suspend → changes the account status and restricts access.
+Activate → activates the intended account or workplace.
+Assign → creates the actual assignment.
+Submit → submits the actual form or request.
+Withdraw → creates a real withdrawal request.
+Pay → initiates the configured payment workflow.
+Search → returns matching real records.
+Export → generates a real export file.
+Refresh → reloads current data.
+Close → closes the correct dialog or view.
+Back → returns to the correct previous page.
+Remove all fake interactions.
+Do not leave buttons with empty click handlers, placeholder actions, or buttons that only animate without performing an action.
+3. NAVIGATION AND COMMAND SYSTEM
+Test the entire navigation system.
+Every sidebar command, menu item, tab, shortcut and link must:
+Open the correct destination.
+Use the correct route.
+Load the correct page.
+Preserve appropriate navigation context.
+Respect authorization.
+Display the active navigation state.
+Work on desktop and mobile.
+Never open a blank page.
+Never lead to a missing page.
+Never expose unauthorized workspaces.
+If a module is not yet implemented, do not let its command falsely appear operational. Implement it or clearly mark it unavailable.
+4. FORMS AND INPUTS
+Inspect every form throughout the platform.
+Ensure:
+Inputs accept the correct information.
+Required fields are enforced.
+Email validation works.
+Phone validation works.
+Amount validation works.
+Numeric inputs reject invalid values.
+Date and deadline validation works.
+File uploads work.
+Dropdowns return the correct values.
+Forms display validation errors.
+Submit buttons prevent duplicate requests.
+Saving shows loading state.
+Success is displayed only after successful saving.
+Failed submissions preserve entered data where appropriate.
+Saved records appear immediately in their correct locations.
+Test forms across the Worker, Client, Staff, Admin, Finance and Settings sections.
+5. REAL DATABASE FUNCTIONALITY
+Connect all operations to the actual Firebase database and existing backend.
+Verify that:
+Data loads correctly.
+Data is saved correctly.
+Updates persist after refreshing.
+Records are not duplicated.
+Records are linked to the correct user.
+Deletion and archival work correctly.
+Status changes are persisted.
+Lists refresh after mutations.
+Pagination works.
+Search works.
+Filtering works.
+Sorting works.
+Empty states are correct.
+Loading states are correct.
+Database errors are handled.
+Do not use hardcoded values to imitate database functionality.
+Do not create fake users, fake tasks, fake bids, fake balances, fake payments, fake withdrawals, fake logs or fake notifications.
+If the database has no records, display a proper empty state.
+6. AUTHENTICATION AND ACCOUNT ACCESS
+Test the complete authentication system.
+Registration
+Register a new account.
+Validate details.
+Prevent duplicate registrations.
+Save the correct user record.
+Verify email where configured.
+Handle registration errors.
+Login
+Authenticate correctly.
+Handle incorrect credentials.
+Handle disabled accounts.
+Handle unverified accounts according to platform rules.
+Handle expired sessions.
+Route users correctly after authentication.
+Role detection
+Automatically identify the authenticated user's authorized role from trusted backend records.
+Super Admin → Central Control Centre.
+Staff → Assigned workplace.
+Client → Client dashboard.
+Worker → Worker dashboard.
+Do not use frontend role selection as an authorization mechanism.
+Logout
+End the authenticated session.
+Clear protected session data.
+Prevent access to protected pages after logout.
+Redirect to the appropriate public page.
+Security
+Prevent unauthorized role changes.
+Prevent unauthorized Admin access.
+Prevent staff from accessing other departments.
+Prevent users from viewing another user's private records.
+Secure protected routes and backend endpoints.
+7. WORKER FUNCTIONALITY TESTING
+Test every Worker command.
+Dashboard.
+Browse tasks.
+Search tasks.
+Filter tasks.
+View task details.
+Submit bid.
+Edit bid if allowed.
+Withdraw bid if allowed.
+View bid status.
+View assigned tasks.
+Accept assignment where applicable.
+Update progress.
+Upload completed work.
+Communicate with client.
+View ratings.
+View reviews.
+View earnings.
+View wallet.
+View transaction history.
+Request withdrawal.
+Manage payout destination.
+View notifications.
+Edit profile.
+Upload documents.
+Submit complaints.
+Open disputes.
+Manage settings.
+Verify every action is connected to its actual backend functionality.
+8. CLIENT FUNCTIONALITY TESTING
+Test every Client command.
+Client dashboard.
+Create task.
+Save draft if available.
+Publish task.
+Edit task.
+Cancel task.
+View bids.
+Compare bids.
+View worker profiles.
+Accept bid.
+Assign worker.
+Chat.
+Track progress.
+Receive work.
+Approve completed work.
+Request revision.
+Open dispute.
+View payments.
+Deposit funds.
+View transaction history.
+View notifications.
+Edit profile.
+Contact support.
+Verify that actions update the correct task, bid, assignment, payment or account.
+9. TASK MARKETPLACE
+Ensure the task marketplace works from beginning to end.
+Test the following complete workflow:
+Client creates a task.
+Task is validated.
+Task is saved.
+Task appears in the marketplace if published.
+Worker searches for the task.
+Worker opens task details.
+Worker submits a bid.
+Client receives a bid notification.
+Client reviews bids.
+Client accepts a bid.
+Assignment is created.
+Task status changes correctly.
+Worker starts work.
+Worker updates progress.
+Worker submits completed work.
+Client reviews the submission.
+Client approves or requests revision.
+Completion is recorded.
+Financial workflow is processed according to configured payment rules.
+Both parties see the updated task status and relevant history.
+Fix any broken stage.
+10. BIDS, ASSIGNMENTS AND CHAT
+Verify that:
+Bids are saved.
+Bid amounts are valid.
+Duplicate bids are prevented where appropriate.
+Bid statuses update correctly.
+Clients can view their task bids.
+Workers can view their bids.
+Bid acceptance works.
+Assignments are created correctly.
+Only authorized parties can access assignments.
+Assignment status is accurate.
+Progress updates persist.
+Cancellation rules are enforced.
+Disputes can be created.
+Chat messages are delivered and stored.
+Chat refreshes or updates in real time where configured.
+Notifications are delivered to the correct recipients.
+11. SWAS FINANCE AND WALLETS
+Test every finance command.
+Wallets
+View wallet.
+Available balance.
+Pending balance.
+Locked balance.
+Earnings.
+Transaction history.
+Deposits and payments
+Initiate payment.
+Validate payment amount.
+Handle gateway response.
+Record provider reference.
+Update payment status.
+Prevent duplicate payment records.
+Handle failed payments.
+Handle pending payments.
+Withdrawals
+Create withdrawal request.
+Validate limits.
+Validate payout method.
+Check available funds.
+Prevent duplicate withdrawals.
+Record withdrawal status.
+Approve or reject through authorized Admin.
+Process manual or automated payout correctly.
+Record actual payout reference.
+Update ledger safely.
+Finance calculations
+Verify:
+Wallet totals.
+Available funds.
+Pending funds.
+Locked funds.
+Fees.
+Platform commissions.
+Worker earnings.
+Withdrawal totals.
+Refund calculations.
+Use precise calculations and reliable transaction handling.
+Never fake a successful payment or payout.
+12. ADMIN CENTRAL CONTROL CENTRE
+Test every Admin command.
+Overview
+Dashboard refresh.
+Metric calculations.
+Notifications.
+Pending approvals.
+Activity feeds.
+System alerts.
+User Management
+Open user.
+Search user.
+Filter user.
+Verify.
+Approve.
+Reject.
+Suspend.
+Reactivate.
+Restrict.
+View history.
+Add notes.
+Client Management
+Open client.
+Verify.
+View tasks.
+View payment history.
+Investigate.
+Restrict.
+Manage complaints.
+Task Monitoring
+Search.
+Filter.
+Open task.
+Review.
+Flag.
+Moderate.
+Cancel.
+Resolve reported tasks.
+Record administrative actions.
+Bids & Assignments
+Open bid.
+Review.
+Investigate.
+View assignment.
+Monitor progress.
+Handle disputes.
+Record decisions.
+Finance Control
+Open transactions.
+View payments.
+Review deposits.
+View wallets.
+Review withdrawals.
+Approve.
+Reject.
+Review payout logs.
+Reconcile.
+Export reports.
+Staff Management
+Create invitation.
+Generate invitation link.
+Assign department.
+Assign permissions.
+Verify staff.
+Approve staff.
+Activate workplace.
+Suspend.
+Revoke access.
+Reactivate.
+Send access instructions.
+API Management
+Create API client.
+Generate credentials.
+Configure permissions.
+View logs.
+Disable credentials.
+Rotate keys.
+Configure webhooks.
+View API errors.
+Platform Settings
+Save settings.
+Upload logo.
+Upload background.
+Configure fees.
+Configure limits.
+Configure categories.
+Configure security settings.
+Configure notifications.
+Enable maintenance mode.
+Disable maintenance mode.
+All Admin actions must be permission-protected and audited.
+13. STAFF WORKPLACE TESTING
+Test all Staff commands.
+Staff login.
+Department routing.
+Workplace activation.
+Department dashboard.
+Assigned records.
+Work queues.
+Search.
+Filters.
+View records.
+Update authorized statuses.
+Internal notes.
+Notifications.
+Reports.
+Export.
+Activity history.
+Logout.
+Verify that staff cannot:
+Access unassigned departments.
+Open Super Admin functions.
+Change their own permissions.
+Activate their own workplace.
+Bypass restricted actions.
+Access unauthorized finance records.
+14. NOTIFICATIONS
+Ensure all notifications function properly.
+Test:
+Creation.
+Delivery.
+Read/unread.
+Mark as read.
+Mark all as read.
+Dismiss.
+Notification count.
+Navigation to relevant records.
+Recipient verification.
+Timestamp.
+Duplicate prevention.
+Do not show notifications for events that never occurred.
+15. API AND EXTERNAL INTEGRATIONS
+Test:
+API authentication.
+API permissions.
+Request validation.
+Rate limits.
+API errors.
+Webhook verification.
+Webhook delivery.
+Retry logic where configured.
+Connected application permissions.
+Payout integrations.
+Provider response handling.
+Credential protection.
+Do not expose API secrets in the frontend, logs, or public database documents.
+If credentials are unavailable, report the integration as awaiting configuration instead of pretending it is working.
+16. UI RESPONSE AND FEEDBACK
+Every interaction must provide appropriate feedback.
+Implement consistent:
+Loading indicators.
+Processing states.
+Success notifications.
+Error notifications.
+Validation messages.
+Confirmation dialogs.
+Disabled states.
+Empty states.
+Retry actions.
+When a command is clicked, the user must know whether:
+The action is processing.
+It succeeded.
+It failed.
+It requires further approval.
+It is pending.
+Do not display a success message before the action actually succeeds.
+Prevent users from clicking a processing action repeatedly and creating duplicates.
+17. PERFORMANCE AND STABILITY
+Optimize the entire application.
+Check:
+Slow database queries.
+Excessive requests.
+Duplicate listeners.
+Memory leaks.
+Unnecessary re-renders.
+Large page loads.
+Broken real-time subscriptions.
+Unhandled exceptions.
+Failed imports.
+Dependency issues.
+Route errors.
+Mobile performance.
+Use pagination for large datasets.
+Use appropriate loading and caching strategies without displaying stale financial or security-critical data as if it were current.
+18. RESPONSIVE FUNCTIONALITY
+Test every command on:
+Desktop.
+Laptop.
+Tablet.
+Mobile.
+Ensure:
+Buttons are clickable.
+Forms fit screens.
+Sidebar works.
+Navigation works.
+Modals fit.
+Tables remain usable.
+Inputs are not hidden.
+Dropdowns work.
+No horizontal overflow.
+Touch targets are appropriate.
+19. AUTOMATED AND MANUAL TESTING
+Where possible, implement automated tests for:
+Authentication.
+Authorization.
+Role routing.
+Database operations.
+Task creation.
+Bidding.
+Assignment.
+Payments.
+Withdrawals.
+Admin operations.
+Staff permissions.
+API access.
+Critical UI flows.
+Also perform manual end-to-end tests.
+Use test accounts only in a controlled test environment. Never insert test data into production accounts or real financial records.
+Do not report a feature as tested simply because its code was written.
+20. REPAIR RULE
+When you find a broken command:
+Identify the cause.
+Fix the implementation.
+Connect it to the correct backend.
+Validate permissions.
+Test the action.
+Confirm the data change.
+Verify the UI updates.
+Test failure handling.
+Check for regressions in other modules.
+Do not hide errors to make the system appear functional.
+Do not replace a broken feature with a fake success animation.
+Do not delete existing working functionality just to fix another feature.
+21. FINAL SYSTEM AUDIT
+After all repairs, perform a final audit of the whole platform.
+Create an internal checklist of every page, command, button, form, API and workflow.
+Assign each one a status:
+WORKING — tested and successful.
+FIXED — was broken and has now been tested successfully.
+FAILED — still not working.
+BLOCKED — requires credentials, permissions, external services or other configuration.
+NOT TESTED — not verified.
+Do not mark commands as working unless they have been tested.
+Fix all FAILED items that can be fixed within the project.
+Investigate all BLOCKED items and explain exactly what is needed to unblock them.
+22. FINAL EXECUTION INSTRUCTION
+Work directly on the existing SWAS TASKS source code.
+Do not only analyze.
+Do not only give recommendations.
+Do not only create a checklist.
+Inspect, repair, implement, connect, test and optimize the actual system.
+Preserve the original SWAS TASKS Central Control Centre fonts, colours, layout and design.
+Ensure the existing Firebase data and authentication are preserved.
+Ensure every command responds and performs its intended action.
+Ensure no fake data, fake logs, fake payments or fake success states are introduced.
+At the end, provide a SYSTEM FUNCTIONALITY REPORT with:
+Total modules inspected.
+Total commands/buttons inspected.
+Commands successfully tested.
+Commands fixed.
+Features still failing.
+Features blocked by missing credentials or configuration.
+Database and Firebase issues.
+Security issues discovered and fixed.
+Mobile testing results.
+Remaining tasks.
+The mission is to make SWAS TASKS function as a complete, dependable platform, where every command responds correctly and every feature performs the action it is supposed to perform.
+Do not stop until you have completed as much actual implementation and testing as the available environment permits.
+Gemini 4 Hydrogen
+Ran for 0s
+Quota limits exceeded
+SWAS TASKS — COMPLETE FUNCTIONALITY, COMMAND RESPONSE & SYSTEM REPAIR PROMPT
+MAIN OBJECTIVE
+Perform a complete functionality audit, debugging, repair, and optimization of the entire SWAS TASKS platform.
+Website: https://swas-tasks-org.vercel.app/
+Central Control Centre reference: https://swas-tasks-central-control-centre.vercel.app/
+I want the entire system to work properly. Every command, button, menu, form, tab, link, action, dropdown, notification, and dashboard function must respond correctly and complete its intended task.
+Do not focus on appearance alone. Focus on making the entire application operational, reliable, secure, responsive, and connected to its real backend.
+FULL SYSTEM INSPECTION
+Before making changes, inspect the entire existing project.
+Check:
+Every page.
+Every route.
+Every component.
+Every button.
+Every clickable element.
+Every navigation menu.
+Every form.
+Every modal.
+Every dropdown.
+Every tab.
+Every search field.
+Every filter.
+Every database query.
+Every API request.
+Every authentication flow.
+Every Firebase function.
+Every security rule.
+Every loading state.
+Every error handler.
+Every notification.
+Every user action.
+Identify:
+Buttons that do nothing.
+Commands that are not connected.
+Dead links.
+Broken routes.
+Incorrect navigation.
+Forms that do not submit.
+Forms that submit but do not save.
+Data that fails to load.
+Data that is not refreshed.
+Actions that report success without completing.
+Incorrect permissions.
+Runtime errors.
+Console errors.
+Failed API calls.
+Database errors.
+Duplicate records.
+Incorrect calculations.
+UI freezes.
+Unresponsive mobile controls.
+Do not assume a feature works because its page exists.
+EVERY BUTTON MUST WORK
+Test every button individually.
+For every button, confirm:
+It responds when clicked.
+It performs its intended action.
+It connects to the correct functionality.
+It validates the action where necessary.
+It updates the database when required.
+It updates the UI after completion.
+It displays success feedback when the action actually succeeds.
+It displays meaningful errors if it fails.
+It prevents accidental duplicate submissions.
+It respects the user's permissions.
+Examples:
+Save → saves the actual changes.
+Update → updates the correct record.
+Delete → deletes or archives the correct record after confirmation.
+Approve → approves the actual request and updates its status.
+Reject → rejects the request and records the reason where required.
+Suspend → changes the account status and restricts access.
+Activate → activates the intended account or workplace.
+Assign → creates the actual assignment.
+Submit → submits the actual form or request.
+Withdraw → creates a real withdrawal request.
+Pay → initiates the configured payment workflow.
+Search → returns matching real records.
+Export → generates a real export file.
+Refresh → reloads current data.
+Close → closes the correct dialog or view.
+Back → returns to the correct previous page.
+Remove all fake interactions.
+Do not leave buttons with empty click handlers, placeholder actions, or buttons that only animate without performing an action.
+NAVIGATION AND COMMAND SYSTEM
+Test the entire navigation system.
+Every sidebar command, menu item, tab, shortcut and link must:
+Open the correct destination.
+Use the correct route.
+Load the correct page.
+Preserve appropriate navigation context.
+Respect authorization.
+Display the active navigation state.
+Work on desktop and mobile.
+Never open a blank page.
+Never lead to a missing page.
+Never expose unauthorized workspaces.
+If a module is not yet implemented, do not let its command falsely appear operational. Implement it or clearly mark it unavailable.
+FORMS AND INPUTS
+Inspect every form throughout the platform.
+Ensure:
+Inputs accept the correct information.
+Required fields are enforced.
+Email validation works.
+Phone validation works.
+Amount validation works.
+Numeric inputs reject invalid values.
+Date and deadline validation works.
+File uploads work.
+Dropdowns return the correct values.
+Forms display validation errors.
+Submit buttons prevent duplicate requests.
+Saving shows loading state.
+Success is displayed only after successful saving.
+Failed submissions preserve entered data where appropriate.
+Saved records appear immediately in their correct locations.
+Test forms across the Worker, Client, Staff, Admin, Finance and Settings sections.
+REAL DATABASE FUNCTIONALITY
+Connect all operations to the actual Firebase database and existing backend.
+Verify that:
+Data loads correctly.
+Data is saved correctly.
+Updates persist after refreshing.
+Records are not duplicated.
+Records are linked to the correct user.
+Deletion and archival work correctly.
+Status changes are persisted.
+Lists refresh after mutations.
+Pagination works.
+Search works.
+Filtering works.
+Sorting works.
+Empty states are correct.
+Loading states are correct.
+Database errors are handled.
+Do not use hardcoded values to imitate database functionality.
+Do not create fake users, fake tasks, fake bids, fake balances, fake payments, fake withdrawals, fake logs or fake notifications.
+If the database has no records, display a proper empty state.
+AUTHENTICATION AND ACCOUNT ACCESS
+Test the complete authentication system.
+Registration
+Register a new account.
+Validate details.
+Prevent duplicate registrations.
+Save the correct user record.
+Verify email where configured.
+Handle registration errors.
+Login
+Authenticate correctly.
+Handle incorrect credentials.
+Handle disabled accounts.
+Handle unverified accounts according to platform rules.
+Handle expired sessions.
+Route users correctly after authentication.
+Role detection
+Automatically identify the authenticated user's authorized role from trusted backend records.
+Super Admin → Central Control Centre.
+Staff → Assigned workplace.
+Client → Client dashboard.
+Worker → Worker dashboard.
+Do not use frontend role selection as an authorization mechanism.
+Logout
+End the authenticated session.
+Clear protected session data.
+Prevent access to protected pages after logout.
+Redirect to the appropriate public page.
+Security
+Prevent unauthorized role changes.
+Prevent unauthorized Admin access.
+Prevent staff from accessing other departments.
+Prevent users from viewing another user's private records.
+Secure protected routes and backend endpoints.
+WORKER FUNCTIONALITY TESTING
+Test every Worker command.
+Dashboard.
+Browse tasks.
+Search tasks.
+Filter tasks.
+View task details.
+Submit bid.
+Edit bid if allowed.
+Withdraw bid if allowed.
+View bid status.
+View assigned tasks.
+Accept assignment where applicable.
+Update progress.
+Upload completed work.
+Communicate with client.
+View ratings.
+View reviews.
+View earnings.
+View wallet.
+View transaction history.
+Request withdrawal.
+Manage payout destination.
+View notifications.
+Edit profile.
+Upload documents.
+Submit complaints.
+Open disputes.
+Manage settings.
+Verify every action is connected to its actual backend functionality.
+CLIENT FUNCTIONALITY TESTING
+Test every Client command.
+Client dashboard.
+Create task.
+Save draft if available.
+Publish task.
+Edit task.
+Cancel task.
+View bids.
+Compare bids.
+View worker profiles.
+Accept bid.
+Assign worker.
+Chat.
+Track progress.
+Receive work.
+Approve completed work.
+Request revision.
+Open dispute.
+View payments.
+Deposit funds.
+View transaction history.
+View notifications.
+Edit profile.
+Contact support.
+Verify that actions update the correct task, bid, assignment, payment or account.
+TASK MARKETPLACE
+Ensure the task marketplace works from beginning to end.
+Test the following complete workflow:
+Client creates a task.
+Task is validated.
+Task is saved.
+Task appears in the marketplace if published.
+Worker searches for the task.
+Worker opens task details.
+Worker submits a bid.
+Client receives a bid notification.
+Client reviews bids.
+Client accepts a bid.
+Assignment is created.
+Task status changes correctly.
+Worker starts work.
+Worker updates progress.
+Worker submits completed work.
+Client reviews the submission.
+Client approves or requests revision.
+Completion is recorded.
+Financial workflow is processed according to configured payment rules.
+Both parties see the updated task status and relevant history.
+Fix any broken stage.
+BIDS, ASSIGNMENTS AND CHAT
+Verify that:
+Bids are saved.
+Bid amounts are valid.
+Duplicate bids are prevented where appropriate.
+Bid statuses update correctly.
+Clients can view their task bids.
+Workers can view their bids.
+Bid acceptance works.
+Assignments are created correctly.
+Only authorized parties can access assignments.
+Assignment status is accurate.
+Progress updates persist.
+Cancellation rules are enforced.
+Disputes can be created.
+Chat messages are delivered and stored.
+Chat refreshes or updates in real time where configured.
+Notifications are delivered to the correct recipients.
+SWAS FINANCE AND WALLETS
+Test every finance command.
+Wallets
+View wallet.
+Available balance.
+Pending balance.
+Locked balance.
+Earnings.
+Transaction history.
+Deposits and payments
+Initiate payment.
+Validate payment amount.
+Handle gateway response.
+Record provider reference.
+Update payment status.
+Prevent duplicate payment records.
+Handle failed payments.
+Handle pending payments.
+Withdrawals
+Create withdrawal request.
+Validate limits.
+Validate payout method.
+Check available funds.
+Prevent duplicate withdrawals.
+Record withdrawal status.
+Approve or reject through authorized Admin.
+Process manual or automated payout correctly.
+Record actual payout reference.
+Update ledger safely.
+Finance calculations
+Verify:
+Wallet totals.
+Available funds.
+Pending funds.
+Locked funds.
+Fees.
+Platform commissions.
+Worker earnings.
+Withdrawal totals.
+Refund calculations.
+Use precise calculations and reliable transaction handling.
+Never fake a successful payment or payout.
+ADMIN CENTRAL CONTROL CENTRE
+Test every Admin command.
+Overview
+Dashboard refresh.
+Metric calculations.
+Notifications.
+Pending approvals.
+Activity feeds.
+System alerts.
+User Management
+Open user.
+Search user.
+Filter user.
+Verify.
+Approve.
+Reject.
+Suspend.
+Reactivate.
+Restrict.
+View history.
+Add notes.
+Client Management
+Open client.
+Verify.
+View tasks.
+View payment history.
+Investigate.
+Restrict.
+Manage complaints.
+Task Monitoring
+Search.
+Filter.
+Open task.
+Review.
+Flag.
+Moderate.
+Cancel.
+Resolve reported tasks.
+Record administrative actions.
+Bids & Assignments
+Open bid.
+Review.
+Investigate.
+View assignment.
+Monitor progress.
+Handle disputes.
+Record decisions.
+Finance Control
+Open transactions.
+View payments.
+Review deposits.
+View wallets.
+Review withdrawals.
+Approve.
+Reject.
+Review payout logs.
+Reconcile.
+Export reports.
+Staff Management
+Create invitation.
+Generate invitation link.
+Assign department.
+Assign permissions.
+Verify staff.
+Approve staff.
+Activate workplace.
+Suspend.
+Revoke access.
+Reactivate.
+Send access instructions.
+API Management
+Create API client.
+Generate credentials.
+Configure permissions.
+View logs.
+Disable credentials.
+Rotate keys.
+Configure webhooks.
+View API errors.
+Platform Settings
+Save settings.
+Upload logo.
+Upload background.
+Configure fees.
+Configure limits.
+Configure categories.
+Configure security settings.
+Configure notifications.
+Enable maintenance mode.
+Disable maintenance mode.
+All Admin actions must be permission-protected and audited.
+STAFF WORKPLACE TESTING
+Test all Staff commands.
+Staff login.
+Department routing.
+Workplace activation.
+Department dashboard.
+Assigned records.
+Work queues.
+Search.
+Filters.
+View records.
+Update authorized statuses.
+Internal notes.
+Notifications.
+Reports.
+Export.
+Activity history.
+Logout.
+Verify that staff cannot:
+Access unassigned departments.
+Open Super Admin functions.
+Change their own permissions.
+Activate their own workplace.
+Bypass restricted actions.
+Access unauthorized finance records.
+NOTIFICATIONS
+Ensure all notifications function properly.
+Test:
+Creation.
+Delivery.
+Read/unread.
+Mark as read.
+Mark all as read.
+Dismiss.
+Notification count.
+Navigation to relevant records.
+Recipient verification.
+Timestamp.
+Duplicate prevention.
+Do not show notifications for events that never occurred.
+API AND EXTERNAL INTEGRATIONS
+Test:
+API authentication.
+API permissions.
+Request validation.
+Rate limits.
+API errors.
+Webhook verification.
+Webhook delivery.
+Retry logic where configured.
+Connected application permissions.
+Payout integrations.
+Provider response handling.
+Credential protection.
+Do not expose API secrets in the frontend, logs, or public database documents.
+If credentials are unavailable, report the integration as awaiting configuration instead of pretending it is working.
+UI RESPONSE AND FEEDBACK
+Every interaction must provide appropriate feedback.
+Implement consistent:
+Loading indicators.
+Processing states.
+Success notifications.
+Error notifications.
+Validation messages.
+Confirmation dialogs.
+Disabled states.
+Empty states.
+Retry actions.
+When a command is clicked, the user must know whether:
+The action is processing.
+It succeeded.
+It failed.
+It requires further approval.
+It is pending.
+Do not display a success message before the action actually succeeds.
+Prevent users from clicking a processing action repeatedly and creating duplicates.
+PERFORMANCE AND STABILITY
+Optimize the entire application.
+Check:
+Slow database queries.
+Excessive requests.
+Duplicate listeners.
+Memory leaks.
+Unnecessary re-renders.
+Large page loads.
+Broken real-time subscriptions.
+Unhandled exceptions.
+Failed imports.
+Dependency issues.
+Route errors.
+Mobile performance.
+Use pagination for large datasets.
+Use appropriate loading and caching strategies without displaying stale financial or security-critical data as if it were current.
+RESPONSIVE FUNCTIONALITY
+Test every command on:
+Desktop.
+Laptop.
+Tablet.
+Mobile.
+Ensure:
+Buttons are clickable.
+Forms fit screens.
+Sidebar works.
+Navigation works.
+Modals fit.
+Tables remain usable.
+Inputs are not hidden.
+Dropdowns work.
+No horizontal overflow.
+Touch targets are appropriate.
+AUTOMATED AND MANUAL TESTING
+Where possible, implement automated tests for:
+Authentication.
+Authorization.
+Role routing.
+Database operations.
+Task creation.
+Bidding.
+Assignment.
+Payments.
+Withdrawals.
+Admin operations.
+Staff permissions.
+API access.
+Critical UI flows.
+Also perform manual end-to-end tests.
+Use test accounts only in a controlled test environment. Never insert test data into production accounts or real financial records.
+Do not report a feature as tested simply because its code was written.
+REPAIR RULE
+When you find a broken command:
+Identify the cause.
+Fix the implementation.
+Connect it to the correct backend.
+Validate permissions.
+Test the action.
+Confirm the data change.
+Verify the UI updates.
+Test failure handling.
+Check for regressions in other modules.
+Do not hide errors to make the system appear functional.
+Do not replace a broken feature with a fake success animation.
+Do not delete existing working functionality just to fix another feature.
+FINAL SYSTEM AUDIT
+After all repairs, perform a final audit of the whole platform.
+Create an internal checklist of every page, command, button, form, API and workflow.
+Assign each one a status:
+WORKING — tested and successful.
+FIXED — was broken and has now been tested successfully.
+FAILED — still not working.
+BLOCKED — requires credentials, permissions, external services or other configuration.
+NOT TESTED — not verified.
+Do not mark commands as working unless they have been tested.
+Fix all FAILED items that can be fixed within the project.
+Investigate all BLOCKED items and explain exactly what is needed to unblock them.
+FINAL EXECUTION INSTRUCTION
+Work directly on the existing SWAS TASKS source code.
+Do not only analyze.
+Do not only give recommendations.
+Do not only create a checklist.
+Inspect, repair, implement, connect, test and optimize the actual system.
+Preserve the original SWAS TASKS Central Control Centre fonts, colours, layout and design.
+Ensure the existing Firebase data and authentication are preserved.
+Ensure every command responds and performs its intended action.
+Ensure no fake data, fake logs, fake payments or fake success states are introduced.
+At the end, provide a SYSTEM FUNCTIONALITY REPORT with:
+Total modules inspected.
+Total commands/buttons inspected.
+Commands successfully tested.
+Commands fixed.
+Features still failing.
+Features blocked by missing credentials or configuration.
+Database and Firebase issues.
+Security issues discovered and fixed.
+Mobile testing results.
+Remaining tasks.
+The mission is to make SWAS TASKS function as a complete, dependable platform, where every command responds correctly and every feature performs the action it is supposed to perform.
+Do not stop until you have completed as much actual implementation and testing as the available environment permits.
