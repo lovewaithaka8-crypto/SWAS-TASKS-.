@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
 import { type DecodedIdToken } from 'firebase-admin/auth';
 import { FieldValue } from 'firebase-admin/firestore';
@@ -7,6 +8,7 @@ import {
   checkAdminFirestoreHealth,
   isPermissionDeniedError,
 } from '../lib/firebaseAdmin';
+import { sendApiError, sendApiSuccess } from '../lib/apiResponse';
 import { sendOperationalEmailBestEffort } from '../lib/emailDispatch';
 import { getAutoApprovalConfig, runScheduledMaintenanceSweep } from '../cron/reviewEngine';
 import {
@@ -17,6 +19,7 @@ import {
   type DepartmentId,
   type StaffPermissionAction,
 } from '../lib/departments';
+import { normalizeAndValidatePhone } from '../../shared/phone';
 
 const DEFAULT_SUPER_ADMIN_EMAIL = 'sswastasksorg@gmail.com';
 
@@ -24,6 +27,25 @@ interface OpRequest extends Request {
   authToken?: DecodedIdToken;
   userDoc?: Record<string, unknown>;
   actor?: ActorContext;
+}
+
+class OpHttpError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function timingSafeSecretEquals(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 function makeId(prefix: string): string {
@@ -82,45 +104,86 @@ async function getRegistrationGovernance(): Promise<{
   }
 }
 
-function handleRouteError(res: Response, err: unknown, fallbackMessage: string) {
+function handleRouteError(
+  res: Response,
+  err: unknown,
+  fallbackMessage: string,
+  defaultStatus = 400
+) {
   if (isPermissionDeniedError(err)) {
-    res.status(503).json({
-      ok: false,
-      code: 'FIREBASE_ADMIN_IAM_REQUIRED',
-      error:
-        'Backend Firebase Admin SDK lacks Firestore permissions on the target project (swas-tasks-control-centre). Grant Cloud Datastore User (roles/datastore.user) to the runtime service account.',
-      detail: err instanceof Error ? err.message : String(err),
-    });
+    sendApiError(
+      res,
+      503,
+      'FIREBASE_ADMIN_IAM_REQUIRED',
+      'Backend Firebase Admin SDK lacks Firestore permissions on the target project (swas-tasks-control-centre). Grant Cloud Datastore User (roles/datastore.user) to the runtime service account.',
+      { detail: err instanceof Error ? err.message : String(err) }
+    );
     return;
   }
-  const msg = err instanceof Error ? err.message : fallbackMessage;
-  res.status(400).json({ ok: false, error: msg });
+  if (err instanceof OpHttpError) {
+    sendApiError(res, err.status, err.code, err.message);
+    return;
+  }
+  const msg = err instanceof Error && err.message ? err.message : fallbackMessage;
+  const lower = msg.toLowerCase();
+  const isUnavailable =
+    lower.includes('unavailable') ||
+    lower.includes('deadline-exceeded') ||
+    lower.includes('econnrefused') ||
+    lower.includes('etimedout');
+  if (isUnavailable) {
+    sendApiError(res, 503, 'SERVICE_UNAVAILABLE', msg);
+    return;
+  }
+  const status = lower.includes('not found') ? 404 : defaultStatus;
+  const code =
+    status === 404
+      ? 'NOT_FOUND'
+      : status >= 500
+        ? 'INTERNAL_SERVER_ERROR'
+        : 'REQUEST_FAILED';
+  sendApiError(res, status, code, status >= 500 ? fallbackMessage : msg);
 }
 
 async function requireAuth(req: OpRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Missing Authorization Bearer token.' });
+    sendApiError(res, 401, 'MISSING_AUTH_TOKEN', 'Missing Authorization Bearer token.');
     return;
   }
   const token = authHeader.slice(7).trim();
   if (!token) {
-    res.status(401).json({ error: 'Empty Authorization token.' });
+    sendApiError(res, 401, 'EMPTY_AUTH_TOKEN', 'Empty Authorization token.');
     return;
   }
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     req.authToken = decoded;
     next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (
+      msg.includes('credential') ||
+      msg.includes('project id') ||
+      msg.includes('metadata server') ||
+      msg.includes('access token')
+    ) {
+      sendApiError(
+        res,
+        503,
+        'FIREBASE_ADMIN_UNAVAILABLE',
+        'Backend Firebase Admin SDK credentials are unavailable or misconfigured.'
+      );
+      return;
+    }
+    sendApiError(res, 401, 'INVALID_AUTH_TOKEN', 'Invalid or expired Firebase ID token.');
   }
 }
 
 async function requireVerified(req: OpRequest, res: Response, next: NextFunction) {
   await requireAuth(req, res, () => {
     if (req.authToken?.email_verified !== true) {
-      res.status(403).json({ error: 'Verified email address is required.' });
+      sendApiError(res, 403, 'EMAIL_NOT_VERIFIED', 'Verified email address is required.');
       return;
     }
     next();
@@ -131,7 +194,7 @@ async function requireAdmin(req: OpRequest, res: Response, next: NextFunction) {
   await requireVerified(req, res, async () => {
     const allowed = await isTrustedAdmin(req.authToken);
     if (!allowed) {
-      res.status(403).json({ error: 'Administrator privileges required.' });
+      sendApiError(res, 403, 'ADMIN_REQUIRED', 'Administrator privileges required.');
       return;
     }
     next();
@@ -151,14 +214,17 @@ function requireAnyDepartment(
           actor.isSuperAdmin ||
           depts.some((dept) => actorCanAccessDepartment(actor, dept, action));
         if (!allowed) {
-          res.status(403).json({
-            error: `Requires Super Admin or active department authorization (${depts.join(' / ')} · ${action}).`,
-          });
+          sendApiError(
+            res,
+            403,
+            'DEPARTMENT_FORBIDDEN',
+            `Requires Super Admin or active department authorization (${depts.join(' / ')} · ${action}).`
+          );
           return;
         }
         next();
       } catch (err) {
-        handleRouteError(res, err, 'Failed to verify department permissions.');
+        handleRouteError(res, err, 'Failed to verify department permissions.', 503);
       }
     });
   };
@@ -170,24 +236,31 @@ async function requireActiveUser(req: OpRequest, res: Response, next: NextFuncti
       const uid = req.authToken!.uid;
       const snap = await adminDb.collection('users').doc(uid).get();
       if (!snap.exists) {
-        res.status(403).json({ error: 'Complete registration profile before accessing workspace operations.' });
+        sendApiError(
+          res,
+          403,
+          'PROFILE_REQUIRED',
+          'Complete registration profile before accessing workspace operations.'
+        );
         return;
       }
       const userData = snap.data()!;
       const adminUser = await isTrustedAdmin(req.authToken);
       const status = String(userData.accountStatus || 'ACTIVE');
       if (!adminUser && status !== 'ACTIVE') {
-        res.status(403).json({
-          code: 'ACCOUNT_NOT_ACTIVE',
-          accountStatus: status,
-          error: `Account status "${status}" cannot perform this action until approved and activated by an administrator.`,
-        });
+        sendApiError(
+          res,
+          403,
+          'ACCOUNT_NOT_ACTIVE',
+          `Account status "${status}" cannot perform this action until approved and activated by an administrator.`,
+          { accountStatus: status }
+        );
         return;
       }
       req.userDoc = userData;
       next();
     } catch (err) {
-      handleRouteError(res, err, 'Unable to verify account status.');
+      handleRouteError(res, err, 'Unable to verify account status.', 503);
     }
   });
 }
@@ -243,17 +316,37 @@ export function registerOperationalRoutes(app: Express) {
         .trim()
         .toLowerCase()
         .replace(/^@+/, '');
-      const phone = String(body.phone || '').trim().slice(0, 24);
+      const rawPhone = String(body.phone || '').trim().slice(0, 24);
       const country = String(body.country || 'KE').trim().toUpperCase().slice(0, 12);
       const businessName = String(body.businessName || '').trim().slice(0, 100);
       const referralCodeInput = String(body.referralCode || '').trim().slice(0, 32);
 
+      let phone = '';
+      if (rawPhone) {
+        const phoneCheck = normalizeAndValidatePhone(rawPhone, country || 'KE');
+        if (!phoneCheck.valid) {
+          sendApiError(
+            res,
+            400,
+            'INVALID_PHONE_NUMBER',
+            phoneCheck.error || 'Enter a valid international or Kenyan phone number.'
+          );
+          return;
+        }
+        phone = phoneCheck.e164;
+      }
+
       if (displayName.length < 2) {
-        res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+        sendApiError(res, 400, 'INVALID_DISPLAY_NAME', 'Full name must be at least 2 characters.');
         return;
       }
       if (!/^[a-z0-9_]{3,30}$/.test(username)) {
-        res.status(400).json({ error: 'Username must be 3–30 lowercase letters, numbers, or underscores.' });
+        sendApiError(
+          res,
+          400,
+          'INVALID_USERNAME',
+          'Username must be 3–30 lowercase letters, numbers, or underscores.'
+        );
         return;
       }
 
@@ -482,36 +575,49 @@ export function registerOperationalRoutes(app: Express) {
 
   // 3. Admin Users & Account Approval Workflow
   app.get(
-    '/api/admin/users',
+    ['/api/admin/users', '/api/v1/admin/users'],
     requireAnyDepartment(['user_management', 'client_management'], 'view'),
     async (_req: OpRequest, res: Response) => {
-    try {
-      const [usersSnap, appsSnap, walletsSnap] = await Promise.all([
-        adminDb.collection('users').get(),
-        adminDb.collection('accountApplications').get(),
-        adminDb.collection('wallets').get(),
-      ]);
-      const users = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const applications = appsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const wallets = walletsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      res.json({ ok: true, users, applications, wallets });
-    } catch (err) {
-      handleRouteError(res, err, 'Failed to load user records.');
+      try {
+        const [usersSnap, appsSnap, walletsSnap] = await Promise.all([
+          adminDb.collection('users').get(),
+          adminDb.collection('accountApplications').get(),
+          adminDb.collection('wallets').get(),
+        ]);
+        const users = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const applications = appsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const wallets = walletsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        sendApiSuccess(
+          res,
+          { users, applications, wallets },
+          { message: 'User records retrieved successfully.' }
+        );
+      } catch (err) {
+        handleRouteError(res, err, 'Failed to load user records.', 500);
+      }
     }
-  });
+  );
 
-  app.post(
-    '/api/admin/users/:uid/status',
-    requireAnyDepartment(['user_management', 'client_management'], 'edit'),
-    async (req: OpRequest, res: Response) => {
+  const handleAdminUpdateUserStatus = async (req: OpRequest, res: Response) => {
     try {
       const targetUid = String(req.params.uid || '').trim();
+      if (!targetUid || !/^[a-zA-Z0-9_-]{3,128}$/.test(targetUid)) {
+        sendApiError(res, 400, 'INVALID_UID', 'A valid target user UID parameter is required.');
+        return;
+      }
+
       const body = (req.body || {}) as {
         status?: string;
+        accountStatus?: string;
+        action?: string;
+        verifyOnly?: boolean;
         reason?: string;
       };
-      const nextStatus = String(body.status || '').trim().toUpperCase();
+      const rawAction = String(body.action || '').trim().toLowerCase();
+      const verifyAction = rawAction === 'verify' || Boolean(body.verifyOnly);
+      const rawStatus = String(body.status ?? body.accountStatus ?? '').trim().toUpperCase();
       const reason = String(body.reason || '').trim().slice(0, 400);
+
       const allowed = new Set([
         'ACTIVE',
         'REJECTED',
@@ -520,51 +626,190 @@ export function registerOperationalRoutes(app: Express) {
         'PENDING_ADMIN_APPROVAL',
         'CLOSED',
       ]);
-      if (!targetUid || !allowed.has(nextStatus)) {
-        res.status(400).json({ error: 'Valid target user ID and accountStatus are required.' });
+
+      if (!verifyAction && !allowed.has(rawStatus)) {
+        sendApiError(
+          res,
+          400,
+          'INVALID_ACCOUNT_STATUS',
+          'Valid account status (ACTIVE, REJECTED, SUSPENDED, RESTRICTED, PENDING_ADMIN_APPROVAL, CLOSED) or action "verify" is required.'
+        );
         return;
       }
-      if (!reason && nextStatus !== 'ACTIVE') {
-        res.status(400).json({ error: 'A clear reason is required for rejections, holds, restrictions, or suspensions.' });
+      if (rawStatus && !allowed.has(rawStatus)) {
+        sendApiError(
+          res,
+          400,
+          'INVALID_ACCOUNT_STATUS',
+          'Valid account status (ACTIVE, REJECTED, SUSPENDED, RESTRICTED, PENDING_ADMIN_APPROVAL, CLOSED) is required.'
+        );
         return;
       }
 
-      const adminUid = req.authToken!.uid;
+      const actor = req.actor || (await resolveActorContext(req.authToken!));
+      req.actor = actor;
+      const adminUid = actor.uid;
+
+      const reasonRequiredStatuses = new Set(['REJECTED', 'SUSPENDED', 'RESTRICTED', 'CLOSED']);
+      if (rawStatus && reasonRequiredStatuses.has(rawStatus) && reason.length < 3) {
+        sendApiError(
+          res,
+          400,
+          'REASON_REQUIRED',
+          'Provide a clear reason (at least 3 characters) for rejections, restrictions, suspensions, or deactivations.'
+        );
+        return;
+      }
+
+      if (targetUid === adminUid && rawStatus && reasonRequiredStatuses.has(rawStatus)) {
+        sendApiError(
+          res,
+          400,
+          'SELF_ACTION_FORBIDDEN',
+          'You cannot suspend, restrict, reject, or deactivate your own signed-in account.'
+        );
+        return;
+      }
+
+      const extraAdmins = (process.env.SUPER_ADMIN_EMAILS || '')
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean);
+      const targetAdminSnap = await adminDb.collection('admins').doc(targetUid).get();
+
       const nowMs = Date.now();
       let targetEmail = '';
       let targetName = '';
+      let targetRole = 'worker';
+      let finalStatus = rawStatus || 'ACTIVE';
+      let finalEmailVerified = false;
+      let finalIdentityVerified = false;
+      let appliedReason = reason;
 
       await adminDb.runTransaction(async (tx) => {
         const userRef = adminDb.collection('users').doc(targetUid);
         const snap = await tx.get(userRef);
-        if (!snap.exists) throw new Error('User record not found.');
+        if (!snap.exists) {
+          throw new OpHttpError(404, 'USER_NOT_FOUND', `User record "${targetUid}" was not found.`);
+        }
         const data = snap.data()!;
         targetEmail = String(data.email || '');
         targetName = String(data.displayName || 'User');
+        targetRole = String(data.role || 'worker').toLowerCase();
+        const currentStatus = String(data.accountStatus || 'PENDING_ADMIN_APPROVAL').toUpperCase();
+
+        const targetEmailLower = targetEmail.trim().toLowerCase();
+        const isTargetSuperAdmin =
+          targetEmailLower === DEFAULT_SUPER_ADMIN_EMAIL ||
+          extraAdmins.includes(targetEmailLower) ||
+          (targetAdminSnap.exists && targetAdminSnap.data()?.enabled !== false);
+        if (isTargetSuperAdmin) {
+          throw new OpHttpError(
+            403,
+            'SUPER_ADMIN_PROTECTED',
+            'Organization Super Administrator accounts cannot be altered via user status moderation.'
+          );
+        }
+
+        finalStatus = rawStatus || currentStatus;
+
+        // Enforce granular department permissions per target role and requested transition
+        if (!actor.isSuperAdmin) {
+          const checkActionPermission = (dept: DepartmentId): boolean => {
+            if (verifyAction && !rawStatus) {
+              return (
+                actorCanAccessDepartment(actor, dept, 'edit') ||
+                actorCanAccessDepartment(actor, dept, 'approve') ||
+                actorCanAccessDepartment(actor, dept, 'manage')
+              );
+            }
+            if (finalStatus === 'ACTIVE') {
+              return (
+                actorCanAccessDepartment(actor, dept, 'approve') ||
+                actorCanAccessDepartment(actor, dept, 'manage')
+              );
+            }
+            if (finalStatus === 'REJECTED') {
+              return (
+                actorCanAccessDepartment(actor, dept, 'reject') ||
+                actorCanAccessDepartment(actor, dept, 'manage')
+              );
+            }
+            if (finalStatus === 'SUSPENDED' || finalStatus === 'RESTRICTED' || finalStatus === 'CLOSED') {
+              return (
+                actorCanAccessDepartment(actor, dept, 'suspend') ||
+                actorCanAccessDepartment(actor, dept, 'manage')
+              );
+            }
+            return (
+              actorCanAccessDepartment(actor, dept, 'edit') ||
+              actorCanAccessDepartment(actor, dept, 'manage')
+            );
+          };
+
+          const hasPermission =
+            targetRole === 'client'
+              ? checkActionPermission('client_management') || checkActionPermission('user_management')
+              : checkActionPermission('user_management');
+
+          if (!hasPermission) {
+            throw new OpHttpError(
+              403,
+              'INSUFFICIENT_ACTION_PERMISSION',
+              `Insufficient department authorization to perform this action on a ${targetRole} account.`
+            );
+          }
+        }
+
+        appliedReason =
+          reason ||
+          (verifyAction && !rawStatus
+            ? 'Account identity and email verified by administrator.'
+            : finalStatus === 'ACTIVE'
+              ? 'Approved and activated by administrator.'
+              : `Account updated to ${finalStatus}.`);
 
         const patch: Record<string, unknown> = {
-          accountStatus: nextStatus,
-          statusReason: reason || `Approved and activated by administrator.`,
+          accountStatus: finalStatus,
+          statusReason: appliedReason,
           updatedAt: FieldValue.serverTimestamp(),
         };
-        if (nextStatus === 'ACTIVE') {
-          patch.approvedAt = FieldValue.serverTimestamp();
-          patch.approvedBy = adminUid;
-        } else if (nextStatus === 'REJECTED') {
-          patch.rejectedAt = FieldValue.serverTimestamp();
-          patch.rejectedBy = adminUid;
-        } else if (nextStatus === 'SUSPENDED') {
-          patch.suspendedAt = FieldValue.serverTimestamp();
-          patch.suspendedBy = adminUid;
-          patch.suspendedReason = reason;
+
+        if (verifyAction) {
+          patch.emailVerified = true;
+          patch.identityVerified = true;
+          patch.verifiedAt = FieldValue.serverTimestamp();
+          patch.verifiedBy = adminUid;
+        }
+
+        finalEmailVerified = verifyAction ? true : Boolean(data.emailVerified);
+        finalIdentityVerified = verifyAction ? true : Boolean(data.identityVerified);
+
+        if (!verifyAction || rawStatus) {
+          if (finalStatus === 'ACTIVE') {
+            patch.approvedAt = FieldValue.serverTimestamp();
+            patch.approvedBy = adminUid;
+            patch.suspendedReason = '';
+          } else if (finalStatus === 'REJECTED') {
+            patch.rejectedAt = FieldValue.serverTimestamp();
+            patch.rejectedBy = adminUid;
+          } else if (finalStatus === 'SUSPENDED' || finalStatus === 'RESTRICTED') {
+            patch.suspendedAt = FieldValue.serverTimestamp();
+            patch.suspendedBy = adminUid;
+            patch.suspendedReason = appliedReason;
+          } else if (finalStatus === 'CLOSED') {
+            patch.deactivatedAt = FieldValue.serverTimestamp();
+            patch.deactivatedBy = adminUid;
+            patch.suspendedReason = appliedReason;
+          }
         }
 
         tx.update(userRef, patch);
         tx.set(
           adminDb.collection('accountApplications').doc(targetUid),
           {
-            accountStatus: nextStatus,
-            statusReason: patch.statusReason,
+            accountStatus: finalStatus,
+            statusReason: appliedReason,
             reviewedBy: adminUid,
             reviewedAtMs: nowMs,
             updatedAtMs: nowMs,
@@ -575,8 +820,11 @@ export function registerOperationalRoutes(app: Express) {
           userId: targetUid,
           actorId: adminUid,
           type: 'account_status',
-          title: `Account Status Updated: ${nextStatus.replace(/_/g, ' ')}`,
-          body: String(patch.statusReason),
+          title:
+            verifyAction && !rawStatus
+              ? 'Account Verified'
+              : `Account Status Updated: ${finalStatus.replace(/_/g, ' ')}`,
+          body: appliedReason,
           linkRoute: 'dashboard',
           read: false,
           createdAt: FieldValue.serverTimestamp(),
@@ -584,20 +832,47 @@ export function registerOperationalRoutes(app: Express) {
         tx.set(adminDb.collection('auditLogs').doc(makeId('aud')), {
           actorId: adminUid,
           actorEmail: req.authToken!.email || '',
-          action: `account_status_${nextStatus.toLowerCase()}`,
+          action: verifyAction && !rawStatus ? 'account_verified' : `account_status_${finalStatus.toLowerCase()}`,
           entityType: 'user',
           entityId: targetUid,
-          details: `Changed user ${targetEmail} status to ${nextStatus}. Reason: ${patch.statusReason}`,
+          details: `${verifyAction ? 'Verified account & set' : 'Set'} user ${targetEmail} (${targetRole}) status to ${finalStatus}. Reason: ${appliedReason}`,
           createdAtMs: nowMs,
         });
         tx.set(adminDb.collection('securityEvents').doc(makeId('sec')), {
           userId: targetUid,
-          eventType: `ACCOUNT_${nextStatus}`,
-          severity: nextStatus === 'SUSPENDED' || nextStatus === 'REJECTED' ? 'warning' : 'info',
-          description: String(patch.statusReason),
+          eventType: verifyAction && !rawStatus ? 'ACCOUNT_VERIFIED' : `ACCOUNT_${finalStatus}`,
+          severity:
+            finalStatus === 'SUSPENDED' || finalStatus === 'REJECTED' || finalStatus === 'CLOSED'
+              ? 'warning'
+              : 'info',
+          description: appliedReason,
           createdAtMs: nowMs,
         });
       });
+
+      // Best-effort Firebase Auth sync (disable & revoke refresh tokens on suspend/reject/close; re-enable on activate; sync emailVerified)
+      let authSynced = false;
+      try {
+        const shouldDisable =
+          finalStatus === 'SUSPENDED' || finalStatus === 'REJECTED' || finalStatus === 'CLOSED';
+        const authUpdates: { disabled?: boolean; emailVerified?: boolean } = {};
+        if (!verifyAction || rawStatus) {
+          authUpdates.disabled = shouldDisable;
+        }
+        if (verifyAction) {
+          authUpdates.emailVerified = true;
+        }
+        if (Object.keys(authUpdates).length > 0) {
+          await adminAuth.updateUser(targetUid, authUpdates);
+        }
+        if (shouldDisable && (!verifyAction || rawStatus)) {
+          await adminAuth.revokeRefreshTokens(targetUid);
+        }
+        authSynced = true;
+      } catch {
+        // Firestore persistence already committed cleanly; Auth sync can gracefully degrade if target UID is test-only or Auth IAM is missing
+        authSynced = false;
+      }
 
       if (targetEmail) {
         void sendOperationalEmailBestEffort({
@@ -605,13 +880,20 @@ export function registerOperationalRoutes(app: Express) {
           recipientUid: targetUid,
           recipientName: targetName,
           templateId: 'account_status',
-          eventType: `account_status_${nextStatus.toLowerCase()}`,
+          eventType:
+            verifyAction && !rawStatus
+              ? 'account_verified'
+              : `account_status_${finalStatus.toLowerCase()}`,
           actorId: adminUid,
-          subject: `[SWAS TASKS] Account Status Update: ${nextStatus.replace(/_/g, ' ')}`,
+          subject:
+            verifyAction && !rawStatus
+              ? '[SWAS TASKS] Account Verified'
+              : `[SWAS TASKS] Account Status Update: ${finalStatus.replace(/_/g, ' ')}`,
           categoryLabel: 'Account Verification & Activation',
-          bodyText: `Your SWAS TASKS account status has been updated to ${nextStatus}.\n\n${reason || 'Your account review has been completed by our administration team.'}`,
+          bodyText: `Your SWAS TASKS account status is now ${finalStatus}.\n\n${appliedReason}`,
           details: [
-            { label: 'Account Status', value: nextStatus },
+            { label: 'Account Status', value: finalStatus },
+            { label: 'Account Verified', value: finalIdentityVerified ? 'Verified' : 'Standard' },
             { label: 'Account Email', value: targetEmail },
           ],
           ctaLabel: 'Open SWAS TASKS Login',
@@ -621,11 +903,48 @@ export function registerOperationalRoutes(app: Express) {
         });
       }
 
-      res.json({ ok: true, uid: targetUid, accountStatus: nextStatus });
+      sendApiSuccess(
+        res,
+        {
+          uid: targetUid,
+          accountStatus: finalStatus,
+          statusReason: appliedReason,
+          emailVerified: finalEmailVerified,
+          identityVerified: finalIdentityVerified,
+          authSynced,
+          user: {
+            uid: targetUid,
+            email: targetEmail,
+            displayName: targetName,
+            role: targetRole,
+            accountStatus: finalStatus,
+            statusReason: appliedReason,
+            emailVerified: finalEmailVerified,
+            identityVerified: finalIdentityVerified,
+          },
+        },
+        {
+          message:
+            verifyAction && !rawStatus
+              ? 'User account verified successfully.'
+              : `User status updated to ${finalStatus}.`,
+        }
+      );
     } catch (err) {
-      handleRouteError(res, err, 'Failed to update user account status.');
+      handleRouteError(res, err, 'Failed to update user account status.', 500);
     }
-  });
+  };
+
+  app.post(
+    ['/api/admin/users/:uid/status', '/api/v1/admin/users/:uid/status'],
+    requireAnyDepartment(['user_management', 'client_management'], 'view'),
+    handleAdminUpdateUserStatus
+  );
+  app.patch(
+    ['/api/admin/users/:uid/status', '/api/v1/admin/users/:uid/status'],
+    requireAnyDepartment(['user_management', 'client_management'], 'view'),
+    handleAdminUpdateUserStatus
+  );
 
   // 4. Configurable Task Categories CRUD
   app.post('/api/admin/categories', requireControlOrDepartment('task_monitoring', 'edit'), async (req: OpRequest, res: Response) => {
@@ -1781,35 +2100,93 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
-  app.post('/api/cron/process-timers', async (req: OpRequest, res: Response) => {
+  app.post(['/api/cron/process-timers', '/api/v1/cron/process-timers'], async (req: OpRequest, res: Response) => {
     const cronSecret = (process.env.CRON_SECRET || '').trim();
     const providedSecret = String(req.headers['x-cron-secret'] || '').trim();
-    let authorized = Boolean(cronSecret && providedSecret && cronSecret === providedSecret);
+    const hasSecretMatch = Boolean(cronSecret && timingSafeSecretEquals(providedSecret, cronSecret));
     let triggerSource: 'cron_endpoint' | 'manual_admin' = 'cron_endpoint';
 
-    if (!authorized) {
+    if (!hasSecretMatch) {
       const authHeader = req.headers.authorization || '';
-      if (authHeader.startsWith('Bearer ')) {
-        try {
-          const decoded = await adminAuth.verifyIdToken(authHeader.slice(7).trim());
-          const actor = await resolveActorContext(decoded);
-          if (actor.isSuperAdmin || actorCanAccessDepartment(actor, 'bids_assignments', 'edit')) {
-            authorized = true;
-            triggerSource = 'manual_admin';
-          }
-        } catch {
-          authorized = false;
+      if (!authHeader.startsWith('Bearer ')) {
+        sendApiError(res, 401, 'UNAUTHORIZED_CRON_TRIGGER', 'Missing CRON_SECRET or Authorization Bearer token.');
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      if (!token) {
+        sendApiError(res, 401, 'EMPTY_AUTH_TOKEN', 'Empty Authorization token.');
+        return;
+      }
+      let decoded: DecodedIdToken;
+      try {
+        decoded = await adminAuth.verifyIdToken(token);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (
+          msg.includes('credential') ||
+          msg.includes('project id') ||
+          msg.includes('metadata server') ||
+          msg.includes('access token')
+        ) {
+          sendApiError(
+            res,
+            503,
+            'FIREBASE_ADMIN_UNAVAILABLE',
+            'Backend Firebase Admin SDK credentials are unavailable or misconfigured.'
+          );
+          return;
         }
+        sendApiError(res, 401, 'INVALID_AUTH_TOKEN', 'Invalid or expired Firebase ID token.');
+        return;
+      }
+      if (decoded.email_verified !== true) {
+        sendApiError(res, 403, 'EMAIL_NOT_VERIFIED', 'Verified email address is required.');
+        return;
+      }
+      try {
+        const actor = await resolveActorContext(decoded);
+        if (!actor.isSuperAdmin && !actorCanAccessDepartment(actor, 'bids_assignments', 'edit')) {
+          sendApiError(
+            res,
+            403,
+            'DEPARTMENT_FORBIDDEN',
+            'Super Admin or authorized bids & assignments staff permission is required to trigger timers.'
+          );
+          return;
+        }
+        triggerSource = 'manual_admin';
+      } catch (err) {
+        handleRouteError(res, err, 'Failed to verify administrator permissions for timer sweep.', 503);
+        return;
       }
     }
 
-    if (!authorized) {
-      res.status(401).json({ error: 'Unauthorized cron or administrator sweep trigger.' });
-      return;
+    try {
+      const summary = await runScheduledMaintenanceSweep(triggerSource);
+      if (summary.blockedByPermissions) {
+        sendApiError(
+          res,
+          503,
+          'FIREBASE_ADMIN_IAM_REQUIRED',
+          summary.error || 'Firebase Admin SDK lacks Firestore permissions to process review timers.',
+          { ...summary }
+        );
+        return;
+      }
+      if (!summary.ok) {
+        sendApiError(
+          res,
+          500,
+          'CRON_SWEEP_FAILED',
+          summary.error || 'Scheduled timer processing sweep failed.',
+          { ...summary }
+        );
+        return;
+      }
+      sendApiSuccess(res, { ...summary }, { message: 'Scheduled timer sweep completed successfully.' });
+    } catch (err) {
+      handleRouteError(res, err, 'Failed to run scheduled timer sweep.', 500);
     }
-
-    const summary = await runScheduledMaintenanceSweep(triggerSource);
-    res.status(summary.blockedByPermissions ? 503 : 200).json(summary);
   });
 
   // 10. Atomic Withdrawals (Request -> Reserve -> Admin Review / Paid / Reject-Release)
@@ -2335,7 +2712,7 @@ export function registerOperationalRoutes(app: Express) {
         }
       }
 
-      res.json({ ok: true, withdrawalId, action });
+      sendApiSuccess(res, { withdrawalId, action });
     } catch (err) {
       handleRouteError(res, err, 'Failed to process withdrawal review.');
     }
@@ -2347,7 +2724,7 @@ export function registerOperationalRoutes(app: Express) {
       const body = (req.body || {}) as { providerReference?: string; note?: string };
       const provRef = String(body.providerReference || '').trim().slice(0, 128);
       if (provRef.length < 3) {
-        res.status(400).json({ error: 'Provide a verified payment receipt or bank settlement reference.' });
+        sendApiError(res, 400, 'PROVIDER_REF_REQUIRED', 'Provide a verified payment receipt or bank settlement reference.');
         return;
       }
 
@@ -2478,7 +2855,7 @@ export function registerOperationalRoutes(app: Express) {
         relatedEntityId: txId,
       });
 
-      res.json({ ok: true, txId });
+      sendApiSuccess(res, { txId });
     } catch (err) {
       handleRouteError(res, err, 'Failed to settle transaction.');
     }
@@ -2501,7 +2878,7 @@ export function registerOperationalRoutes(app: Express) {
       const title = String(body.title || '').trim().slice(0, 140);
       const text = String(body.body || '').trim().slice(0, 2000);
       if (title.length < 3 || text.length < 5) {
-        res.status(400).json({ error: 'Title and message body are required.' });
+        sendApiError(res, 400, 'ANNOUNCEMENT_INVALID', 'Title and message body are required.');
         return;
       }
       const id = String(body.id || makeId('ann')).trim();
@@ -2519,7 +2896,7 @@ export function registerOperationalRoutes(app: Express) {
         },
         { merge: true }
       );
-      res.json({ ok: true, id });
+      sendApiSuccess(res, { id });
     } catch (err) {
       handleRouteError(res, err, 'Failed to publish announcement.');
     }
@@ -2555,8 +2932,7 @@ export function registerOperationalRoutes(app: Express) {
       const withdrawals = wdSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       const auditLogs = auditSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-      res.json({
-        ok: true,
+      sendApiSuccess(res, {
         summary: {
           totalUsers: users.length,
           pendingApprovalUsers: users.filter((u: Record<string, unknown>) => u.accountStatus === 'PENDING_ADMIN_APPROVAL').length,
@@ -2641,7 +3017,7 @@ export function registerOperationalRoutes(app: Express) {
 
       const target = collectionMap[reportType];
       if (!target) {
-        res.status(400).json({ error: `Unsupported report export type "${reportType}".` });
+        sendApiError(res, 400, 'UNSUPPORTED_REPORT_TYPE', `Unsupported report export type "${reportType}".`);
         return;
       }
       const snap = await adminDb.collection(target.col).get();

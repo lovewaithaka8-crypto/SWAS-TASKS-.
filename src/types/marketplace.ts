@@ -142,7 +142,12 @@ export interface UserPrivate {
   suspendedAt?: Timestamp;
   suspendedBy?: string;
   suspendedReason?: string;
+  deactivatedAt?: Timestamp;
+  deactivatedBy?: string;
   emailVerified?: boolean;
+  identityVerified?: boolean;
+  verifiedAt?: Timestamp;
+  verifiedBy?: string;
   phone?: string;
   phoneVerified?: boolean;
   photoUrl?: string;
@@ -354,6 +359,9 @@ export interface LedgerTransaction {
   taskTitle: string;
   kind: LedgerTransactionKind;
   amountKes: number;
+  grossAmountKes?: number;
+  platformFeeKes?: number;
+  commissionPercent?: number;
   currency?: string;
   status: TransactionStatus;
   reference: string;
@@ -1109,6 +1117,7 @@ export interface PlatformGlobalSettings {
     allowWorkerSignup: boolean;
     allowClientSignup: boolean;
     requireAdminApproval: boolean;
+    allowTaskPosting?: boolean;
   };
   updatedBy: string;
   updatedAtMs: number;

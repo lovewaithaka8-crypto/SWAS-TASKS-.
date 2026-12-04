@@ -48,6 +48,7 @@ import {
   syncVerificationStateBackend,
 } from '../lib/operationalService';
 import { recordPolicyAcceptances } from '../lib/policyService';
+import { normalizePhoneToE164 } from '../lib/validation';
 import type {
   AuthorizedWorkspaceOption,
   PolicyDocument,
@@ -108,14 +109,19 @@ function clearPendingOnboarding() {
 
 function friendlyAuthError(err: unknown, context: 'google' | 'email' | 'phone' = 'email'): string {
   const code = (err as { code?: string })?.code;
+  const currentHost =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'this domain';
+
   if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
     if (context === 'google') {
-      return 'Google Sign-In is not enabled in Firebase Authentication yet. Enable the Google provider in Firebase Console and verify this site’s domain under Authorized domains.';
+      return `Google Sign-In is not enabled in Firebase Authentication for project swas-tasks-control-centre. Enable the Google provider in Firebase Console and authorize "${currentHost}" under Authorized domains.`;
     }
     if (context === 'phone') {
-      return 'Phone SMS authentication is not enabled in Firebase Authentication yet. Enable the Phone provider in Firebase Console.';
+      return 'Phone SMS authentication is not enabled in Firebase Authentication yet. Enable the Phone provider in Firebase Console (Authentication → Sign-in method).';
     }
-    return 'Email and password authentication is temporarily unavailable while our team completes setup. Please use Continue with Google below for immediate access.';
+    return 'Email & Password authentication is not yet enabled in Firebase Console (Authentication → Sign-in method → Email/Password). Enable the provider in Firebase Console or use Continue with Google below.';
   }
 
   const map: Record<string, string> = {
@@ -128,9 +134,9 @@ function friendlyAuthError(err: unknown, context: 'google' | 'email' | 'phone' =
     'auth/wrong-password': 'Incorrect password.',
     'auth/too-many-requests': 'Too many attempts. Wait a moment and try again.',
     'auth/invalid-phone-number':
-      'Enter a valid phone number in international format (e.g., +254712345678).',
+      'Enter a valid Kenyan mobile number (e.g., 0712345678 or 0112345678) or international E.164 format (e.g., +254712345678).',
     'auth/missing-phone-number':
-      'Enter a phone number in international format (e.g., +254712345678).',
+      'Enter a Kenyan mobile number (e.g., 0712345678) or international E.164 format (e.g., +254712345678).',
     'auth/invalid-verification-code':
       'The 6-digit SMS verification code is incorrect. Check the SMS and try again.',
     'auth/code-expired': 'The SMS verification code has expired. Request a new code.',
@@ -145,7 +151,7 @@ function friendlyAuthError(err: unknown, context: 'google' | 'email' | 'phone' =
     'auth/popup-blocked':
       'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.',
     'auth/unauthorized-domain':
-      'This domain is not yet authorized in Firebase Authentication. Add this site under Firebase Console → Authentication → Settings → Authorized domains.',
+      `This domain ("${currentHost}") is not yet authorized in Firebase Authentication. Add "${currentHost}" under Firebase Console → Authentication → Settings → Authorized domains.`,
     'auth/account-exists-with-different-credential':
       'An account with this email already exists using Email & Password. Enter your existing SWAS TASKS password below to securely link Google Sign-In.',
     'auth/credential-already-in-use':
@@ -158,14 +164,6 @@ function friendlyAuthError(err: unknown, context: 'google' | 'email' | 'phone' =
     'auth/requires-recent-login': 'Please verify your current credentials before updating.',
   };
   return (code && map[code]) || (err instanceof Error ? err.message : 'Authentication failed.');
-}
-
-function normalizeE164Phone(input: string): string {
-  const cleaned = input.trim().replace(/[\s()-]/g, '');
-  if (!/^\+[1-9]\d{6,14}$/.test(cleaned)) {
-    throw new Error('Enter a valid international phone number starting with + (e.g., +254712345678).');
-  }
-  return cleaned;
 }
 
 interface AuthContextValue {
@@ -375,8 +373,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    // If backend Admin SDK succeeded cleanly, trust its authoritative workspaces unless fallback client staff/admin adds context
+    const liveStatus = userPrivate?.accountStatus || null;
+    const liveUserRestricted =
+      liveStatus === 'SUSPENDED' || liveStatus === 'REJECTED' || liveStatus === 'CLOSED';
+    const liveStaffProfile = firestoreStaffProfile || sessionContext?.staffProfile || null;
+    const liveStaffRestricted = Boolean(
+      liveStaffProfile &&
+        (liveStaffProfile.status === 'SUSPENDED' || liveStaffProfile.status === 'REVOKED')
+    );
+
+    // If backend Admin SDK succeeded cleanly, trust its authoritative workspaces,
+    // while immediately honoring real-time Firestore onSnapshot suspensions/revocations without reload.
     if (sessionContext && sessionContext.iamAvailable) {
+      if (!isSuperAdmin && (liveUserRestricted || liveStaffRestricted)) {
+        const filtered = (sessionContext.authorizedWorkspaces || []).filter((w) => {
+          if (liveUserRestricted && (w.id === 'worker' || w.id === 'client')) return false;
+          if (liveStaffRestricted && w.id === 'department_workplace') return false;
+          return true;
+        });
+        if (filtered.length === 0) {
+          return {
+            authorizedWorkspaces: [] as AuthorizedWorkspaceOption[],
+            defaultPortal: 'restricted' as const,
+            restrictionReason:
+              (liveStaffRestricted
+                ? liveStaffProfile?.suspendedReason ||
+                  `Staff access status is ${liveStaffProfile?.status}.`
+                : userPrivate?.suspendedReason ||
+                  userPrivate?.statusReason ||
+                  `Your account status is ${liveStatus}.`) || 'Account access restricted.',
+          };
+        }
+        return {
+          authorizedWorkspaces: filtered,
+          defaultPortal: filtered[0].id,
+          restrictionReason: null,
+        };
+      }
+
       return {
         authorizedWorkspaces: sessionContext.authorizedWorkspaces || [],
         defaultPortal: sessionContext.defaultWorkspace,
@@ -453,7 +487,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       defaultPortal: derivedDefault,
       restrictionReason: reason,
     };
-  }, [firebaseUser, sessionContext, isSuperAdmin, staffProfile, userPrivate]);
+  }, [firebaseUser, sessionContext, isSuperAdmin, staffProfile, firestoreStaffProfile, userPrivate]);
 
   const activeWorkspace: WorkspacePortalType | null = useMemo(() => {
     if (!defaultPortal) return null;
@@ -648,11 +682,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSigningIn(true);
     setAuthError(null);
     try {
+      const normalizedPhone = normalizePhoneToE164(params.phone, params.country || 'KE');
       const onboardingData: PendingOnboarding = {
         role: params.role,
         displayName: params.displayName,
         username: params.username,
-        phone: params.phone,
+        phone: normalizedPhone,
         country: params.country,
         businessName: params.businessName,
       };
@@ -779,7 +814,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSigningIn(true);
     setAuthError(null);
     try {
-      const normalized = normalizeE164Phone(phoneNumber);
+      const normalized = normalizePhoneToE164(phoneNumber, 'KE');
       await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
       const verifier = getOrCreateRecaptchaVerifier(containerId);
       const confirmation = await signInWithPhoneNumber(auth, normalized, verifier);
@@ -827,7 +862,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Sign in before verifying a phone number.');
     }
     try {
-      const normalized = normalizeE164Phone(phoneNumber);
+      const normalized = normalizePhoneToE164(phoneNumber, 'KE');
       const verifier = getOrCreateRecaptchaVerifier(containerId);
       const confirmation = await linkWithPhoneNumber(auth.currentUser, normalized, verifier);
       phoneConfirmationRef.current = confirmation;

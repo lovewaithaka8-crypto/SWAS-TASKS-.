@@ -10,7 +10,7 @@ import {
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User } from 'firebase/auth';
 import { auth, db, storage } from './firebase';
-import { extractApiErrorMessage, parseJsonApiResponse } from './apiClient';
+import { extractApiErrorMessage, safeJsonFetch } from './apiClient';
 import { uploadAndRegisterFile } from './storageService';
 import { normalizeUsername, validateSubmissionFile } from './validation';
 import type {
@@ -27,6 +27,7 @@ import type {
   TaskSourceConfig,
   TaskSourceImport,
   TaskSubmission,
+  UserPrivate,
   WalletLedgerEntry,
 } from '../types/marketplace';
 
@@ -36,7 +37,7 @@ async function authedJsonFetch<T>(
   options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } = {}
 ): Promise<T> {
   const token = await user.getIdToken();
-  const res = await fetch(url, {
+  return safeJsonFetch<T>(url, {
     method: options.method || 'GET',
     headers: {
       Accept: 'application/json',
@@ -45,7 +46,6 @@ async function authedJsonFetch<T>(
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   });
-  return parseJsonApiResponse<T>(res, url);
 }
 
 export async function checkUsernameAvailability(usernameRaw: string): Promise<boolean> {
@@ -188,13 +188,27 @@ export function adminUpdateUserStatus(
   user: User,
   targetUid: string,
   status: string,
-  reason: string
+  reason: string,
+  options?: { action?: 'verify' | 'set_status'; verifyOnly?: boolean }
 ) {
-  return authedJsonFetch<{ ok: boolean; uid: string; accountStatus: string }>(
-    user,
-    `/api/admin/users/${encodeURIComponent(targetUid)}/status`,
-    { method: 'POST', body: { status, reason } }
-  );
+  return authedJsonFetch<{
+    ok: boolean;
+    uid: string;
+    accountStatus: string;
+    statusReason?: string;
+    emailVerified?: boolean;
+    identityVerified?: boolean;
+    authSynced?: boolean;
+    user?: Partial<UserPrivate>;
+  }>(user, `/api/admin/users/${encodeURIComponent(targetUid)}/status`, {
+    method: 'POST',
+    body: {
+      ...(status ? { status } : {}),
+      reason,
+      ...(options?.action ? { action: options.action } : {}),
+      ...(options?.verifyOnly ? { verifyOnly: true } : {}),
+    },
+  });
 }
 
 export function adminSaveCategory(

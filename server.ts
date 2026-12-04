@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApiApp } from './server/app';
 import { runScheduledMaintenanceSweep } from './server/cron/reviewEngine';
+import { logAdminSdkStartupDiagnostics } from './server/lib/firebaseAdmin';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,6 +57,7 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   app.listen(port, '0.0.0.0', () => {
     console.log(`SWAS TASKS server running on http://0.0.0.0:${port}`);
+    logAdminSdkStartupDiagnostics();
     // Non-blocking background scheduler for 90-minute auto-approval & task expiration sweeps
     setInterval(() => {
       void runScheduledMaintenanceSweep('scheduler').then((summary) => {

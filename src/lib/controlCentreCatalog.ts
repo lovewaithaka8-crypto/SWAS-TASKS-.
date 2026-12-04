@@ -189,6 +189,7 @@ export function buildDefaultPlatformSettings(): PlatformGlobalSettings {
       allowWorkerSignup: true,
       allowClientSignup: true,
       requireAdminApproval: true,
+      allowTaskPosting: true,
     },
     updatedBy: 'system',
     updatedAtMs: 0,

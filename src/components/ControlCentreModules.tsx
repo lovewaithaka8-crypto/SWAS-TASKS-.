@@ -53,6 +53,7 @@ import {
   adminCreateStaffInvitation,
   adminDeletePendingWorkplace,
   adminExtendStaffInvitation,
+  adminFetchPlatformSettings,
   adminFetchStaffData,
   adminResendStaffInvitation,
   adminRevokeStaffInvitation,
@@ -85,7 +86,11 @@ import {
   adminUpdateUserStatus,
   downloadAdminCsvReport,
 } from '../lib/operationalService';
-import { formatKes } from '../lib/validation';
+import {
+  formatKes,
+  normalizePhoneToE164,
+  validatePhoneNumber,
+} from '../lib/validation';
 import type {
   AccountApplicationRecord,
   ApiKeyRecord,
@@ -559,10 +564,18 @@ export function StaffInvitationsModule({
     setCreatedLink(null);
     setCreatedWorkplaceId(null);
     try {
+      let normalizedPhone: string | undefined;
+      if (staffPhone.trim()) {
+        const phoneErr = validatePhoneNumber(staffPhone, 'KE');
+        if (phoneErr) {
+          throw new Error(phoneErr);
+        }
+        normalizedPhone = normalizePhoneToE164(staffPhone, 'KE');
+      }
       const res = await adminCreateStaffInvitation(firebaseUser, {
         staffEmail,
         staffName,
-        staffPhone: staffPhone.trim() || undefined,
+        staffPhone: normalizedPhone,
         staffCode: staffCode.trim() || undefined,
         department,
         additionalDepartments,
@@ -1871,25 +1884,37 @@ export function UserAndClientManagementModule({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [reasonDrafts, setReasonDrafts] = useState<Record<string, string>>({});
+  const [rowOverrides, setRowOverrides] = useState<Record<string, Partial<UserPrivate>>>({});
+  const [confirmTarget, setConfirmTarget] = useState<{
+    uid: string;
+    label: string;
+    nextStatus: 'REJECTED' | 'SUSPENDED' | 'RESTRICTED' | 'CLOSED';
+  } | null>(null);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [ticketReplies, setTicketReplies] = useState<Record<string, string>>({});
 
   const mergedRows = useMemo(() => {
     const map = new Map<string, UserPrivate>();
-    registeredUsers.forEach((u) => map.set(u.uid, u));
+    registeredUsers.forEach((u) => {
+      const ov = rowOverrides[u.uid];
+      map.set(u.uid, ov ? { ...u, ...ov } : u);
+    });
     accountApplications.forEach((app) => {
       if (!map.has(app.userId)) {
-        map.set(app.userId, {
+        const base: UserPrivate = {
           uid: app.userId,
           email: app.email,
           displayName: app.displayName || app.username || app.email,
           username: app.username,
           role: app.role || 'worker',
           accountStatus: app.accountStatus,
+          statusReason: app.statusReason,
           country: 'KE',
           preferredCurrency: 'KES',
-        });
+        };
+        const ov = rowOverrides[app.userId];
+        map.set(app.userId, ov ? { ...base, ...ov } : base);
       }
     });
     return Array.from(map.values()).filter((u) => {
@@ -1903,25 +1928,61 @@ export function UserAndClientManagementModule({
       }
       return true;
     });
-  }, [registeredUsers, accountApplications, mode, statusFilter, search]);
+  }, [registeredUsers, accountApplications, rowOverrides, mode, statusFilter, search]);
 
-  const handleStatusChange = async (
+  const executeStatusChange = async (
     uid: string,
-    status: 'ACTIVE' | 'REJECTED' | 'SUSPENDED' | 'RESTRICTED'
+    status: 'ACTIVE' | 'REJECTED' | 'SUSPENDED' | 'RESTRICTED' | 'CLOSED',
+    verifyOnly = false
   ) => {
     if (!firebaseUser) return;
+    const targetUser = mergedRows.find((u) => u.uid === uid);
+    const userLabel = targetUser?.displayName || targetUser?.email || uid;
+    const draftedReason = reasonDrafts[uid]?.trim() || '';
+
+    if (!verifyOnly && status !== 'ACTIVE' && draftedReason.length < 3) {
+      setNotice({
+        ok: false,
+        text: `Provide an audit reason (3+ characters) before setting ${userLabel} to ${status}.`,
+      });
+      return;
+    }
+
     setBusyUid(uid);
     setNotice(null);
+    setConfirmTarget(null);
     try {
-      const targetUser = mergedRows.find((u) => u.uid === uid);
-      const userLabel = targetUser?.displayName || targetUser?.email || uid;
       const reason =
-        reasonDrafts[uid]?.trim() ||
-        (status === 'ACTIVE'
-          ? 'Verified and approved in Control Centre.'
-          : `Account set to ${status} by Control Centre.`);
-      await adminUpdateUserStatus(firebaseUser, uid, status, reason);
-      setNotice({ ok: true, text: `Updated ${userLabel} to ${status}.` });
+        draftedReason ||
+        (verifyOnly
+          ? 'Identity and email verified in Control Centre.'
+          : status === 'ACTIVE'
+            ? 'Verified and activated in Control Centre.'
+            : `Account set to ${status} by Control Centre.`);
+      const result = await adminUpdateUserStatus(
+        firebaseUser,
+        uid,
+        verifyOnly ? '' : status,
+        reason,
+        verifyOnly ? { action: 'verify', verifyOnly: true } : undefined
+      );
+      setRowOverrides((prev) => ({
+        ...prev,
+        [uid]: {
+          ...(result.accountStatus ? { accountStatus: result.accountStatus as UserPrivate['accountStatus'] } : {}),
+          ...(result.statusReason ? { statusReason: result.statusReason } : {}),
+          ...(result.emailVerified !== undefined ? { emailVerified: result.emailVerified } : {}),
+          ...(result.identityVerified !== undefined
+            ? { identityVerified: result.identityVerified }
+            : {}),
+        },
+      }));
+      setNotice({
+        ok: true,
+        text: verifyOnly
+          ? `Verified account for ${userLabel}.`
+          : `Updated ${userLabel} to ${result.accountStatus || status}.`,
+      });
     } catch (err) {
       setNotice({
         ok: false,
@@ -1977,7 +2038,7 @@ export function UserAndClientManagementModule({
               {mergedRows.length})
             </h3>
             <p className="typo-meta text-[#75869D]">
-              Review registration approvals, verify identities, and manage active or suspended status.
+              Review registration approvals, verify identities, unsuspend, restrict, or deactivate accounts with audit trails.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -1998,10 +2059,12 @@ export function UserAndClientManagementModule({
             >
               <option value="ALL">All Statuses</option>
               <option value="PENDING_ADMIN_APPROVAL">Pending Approval</option>
+              <option value="EMAIL_VERIFICATION_PENDING">Email Verification Pending</option>
               <option value="ACTIVE">Active</option>
               <option value="RESTRICTED">Restricted</option>
               <option value="SUSPENDED">Suspended</option>
               <option value="REJECTED">Rejected</option>
+              <option value="CLOSED">Deactivated (Closed)</option>
             </select>
           </div>
         </div>
@@ -2012,12 +2075,17 @@ export function UserAndClientManagementModule({
           <div className="space-y-3">
             {mergedRows.map((u) => {
               const status = u.accountStatus || 'PENDING_ADMIN_APPROVAL';
+              const isVerified = Boolean(u.identityVerified || u.emailVerified);
               const tone =
                 status === 'ACTIVE'
                   ? 'emerald'
                   : status === 'PENDING_ADMIN_APPROVAL' || status === 'EMAIL_VERIFICATION_PENDING'
                     ? 'amber'
                     : 'rose';
+              const isSuspendedOrClosed =
+                status === 'SUSPENDED' || status === 'RESTRICTED' || status === 'CLOSED';
+              const isConfirming = confirmTarget?.uid === u.uid;
+
               return (
                 <div key={u.uid} className={`p-4 ${SUB_PANEL_CLASS} space-y-2.5`}>
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -2026,6 +2094,7 @@ export function UserAndClientManagementModule({
                         <p className="text-[14px] font-bold text-[#172B46]">{u.displayName}</p>
                         <StatusPill label={u.role} tone="blue" />
                         <StatusPill label={status} tone={tone} />
+                        {isVerified && <StatusPill label="Verified" tone="emerald" />}
                       </div>
                       <p className="typo-meta text-[#75869D] mt-0.5">
                         {u.email}
@@ -2033,60 +2102,138 @@ export function UserAndClientManagementModule({
                         {u.businessName ? ` · Business: ${u.businessName}` : ''}
                         {u.country ? ` · ${u.country}` : ''}
                       </p>
+                      {u.statusReason && (
+                        <p className="text-[12px] text-[#42556F] mt-1">
+                          <strong>Reason:</strong> {u.statusReason}
+                        </p>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      {(canEdit || canApprove) && !u.identityVerified && (
+                        <button
+                          type="button"
+                          disabled={busyUid === u.uid}
+                          onClick={() => void executeStatusChange(u.uid, 'ACTIVE', true)}
+                          className="px-3 py-1.5 rounded-lg bg-[#E9F2FF] hover:bg-[#dcebff] text-[#1265C8] text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          Verify Account
+                        </button>
+                      )}
                       {canApprove && status !== 'ACTIVE' && (
                         <button
                           type="button"
                           disabled={busyUid === u.uid}
-                          onClick={() => void handleStatusChange(u.uid, 'ACTIVE')}
-                          className="px-3 py-1.5 rounded-lg bg-[#15966B] hover:bg-[#117e59] text-white text-[12px] font-semibold cursor-pointer"
+                          onClick={() => void executeStatusChange(u.uid, 'ACTIVE')}
+                          className="px-3 py-1.5 rounded-lg bg-[#15966B] hover:bg-[#117e59] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-60"
                         >
-                          Approve / Activate
+                          {isSuspendedOrClosed ? 'Unsuspend / Reactivate' : 'Approve / Activate'}
                         </button>
                       )}
-                      {canApprove && status === 'PENDING_ADMIN_APPROVAL' && (
+                      {canApprove &&
+                        (status === 'PENDING_ADMIN_APPROVAL' ||
+                          status === 'EMAIL_VERIFICATION_PENDING') && (
+                          <button
+                            type="button"
+                            disabled={busyUid === u.uid}
+                            onClick={() =>
+                              setConfirmTarget({
+                                uid: u.uid,
+                                label: u.displayName || u.email,
+                                nextStatus: 'REJECTED',
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-[#D34552] hover:bg-[#b53340] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                          >
+                            Reject
+                          </button>
+                        )}
+                      {canSuspend && status === 'ACTIVE' && (
                         <button
                           type="button"
                           disabled={busyUid === u.uid}
-                          onClick={() => void handleStatusChange(u.uid, 'REJECTED')}
-                          className="px-3 py-1.5 rounded-lg bg-[#D34552] hover:bg-[#b53340] text-white text-[12px] font-semibold cursor-pointer"
+                          onClick={() =>
+                            setConfirmTarget({
+                              uid: u.uid,
+                              label: u.displayName || u.email,
+                              nextStatus: 'RESTRICTED',
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-[#fff8ec] border border-amber-200 text-amber-800 hover:bg-amber-100 text-[12px] font-semibold cursor-pointer disabled:opacity-60"
                         >
-                          Reject
+                          Restrict
                         </button>
                       )}
-                      {canSuspend && status === 'ACTIVE' && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busyUid === u.uid}
-                            onClick={() => void handleStatusChange(u.uid, 'RESTRICTED')}
-                            className="px-3 py-1.5 rounded-lg bg-[#fff8ec] border border-amber-200 text-amber-800 hover:bg-amber-100 text-[12px] font-semibold cursor-pointer"
-                          >
-                            Restrict
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyUid === u.uid}
-                            onClick={() => void handleStatusChange(u.uid, 'SUSPENDED')}
-                            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-semibold cursor-pointer"
-                          >
-                            Suspend
-                          </button>
-                        </>
+                      {canSuspend && (status === 'ACTIVE' || status === 'RESTRICTED') && (
+                        <button
+                          type="button"
+                          disabled={busyUid === u.uid}
+                          onClick={() =>
+                            setConfirmTarget({
+                              uid: u.uid,
+                              label: u.displayName || u.email,
+                              nextStatus: 'SUSPENDED',
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          Suspend
+                        </button>
+                      )}
+                      {canSuspend && status !== 'CLOSED' && (
+                        <button
+                          type="button"
+                          disabled={busyUid === u.uid}
+                          onClick={() =>
+                            setConfirmTarget({
+                              uid: u.uid,
+                              label: u.displayName || u.email,
+                              nextStatus: 'CLOSED',
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          Deactivate
+                        </button>
                       )}
                     </div>
                   </div>
-                  {(canApprove || canSuspend) && (
+                  {(canApprove || canSuspend || canEdit) && (
                     <input
                       type="text"
                       value={reasonDrafts[u.uid] || ''}
                       onChange={(e) =>
                         setReasonDrafts((prev) => ({ ...prev, [u.uid]: e.target.value }))
                       }
-                      placeholder="Optional audit reason or verification note..."
+                      placeholder="Audit reason (required 3+ chars for Suspend, Restrict, Reject, or Deactivate)..."
                       className={INPUT_CLASS}
                     />
+                  )}
+                  {isConfirming && confirmTarget && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-[12px] text-[#7a1d26]">
+                      <span>
+                        Confirm setting <strong>{confirmTarget.label}</strong> to{' '}
+                        <strong>{confirmTarget.nextStatus}</strong>? Active sessions will be blocked immediately.
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busyUid === u.uid}
+                          onClick={() =>
+                            void executeStatusChange(u.uid, confirmTarget.nextStatus)
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-[#D34552] hover:bg-[#b53340] text-white font-semibold cursor-pointer"
+                        >
+                          Confirm {confirmTarget.nextStatus}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmTarget(null)}
+                          className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-[#42556F] font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               );
@@ -3613,6 +3760,24 @@ export function PlatformGlobalSettingsModule({
     setForm(platformSettings);
   }, [platformSettings]);
 
+  useEffect(() => {
+    if (!firebaseUser) return;
+    let cancelled = false;
+    void adminFetchPlatformSettings(firebaseUser)
+      .then((fresh) => {
+        if (!cancelled) {
+          setForm(fresh);
+          onSettingsUpdated(fresh);
+        }
+      })
+      .catch(() => {
+        // Keep subscribed snapshot settings if backend probe is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser]);
+
   const handleUploadAsset = async (file: File | undefined, kind: 'logo' | 'background') => {
     if (!file || !canEdit) return;
     setUploadingKind(kind);
@@ -3648,6 +3813,7 @@ export function PlatformGlobalSettingsModule({
     setNotice(null);
     try {
       const res = await adminSavePlatformSettings(firebaseUser, form);
+      setForm(res.settings);
       onSettingsUpdated(res.settings);
       setNotice({
         ok: true,
@@ -4003,6 +4169,23 @@ export function PlatformGlobalSettingsModule({
                 }
               />
               Require Admin Approval for New Accounts
+            </label>
+            <label className="inline-flex items-center gap-2 text-[#42556F] cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!canEdit}
+                checked={form.registrationSettings.allowTaskPosting !== false}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    registrationSettings: {
+                      ...form.registrationSettings,
+                      allowTaskPosting: e.target.checked,
+                    },
+                  })
+                }
+              />
+              Allow Clients to Post New Tasks
             </label>
           </div>
         </div>

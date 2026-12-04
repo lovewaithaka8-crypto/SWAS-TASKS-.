@@ -3,7 +3,7 @@ import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User } from 'firebase/auth';
 import { auth, db, storage } from './firebase';
 import { buildDefaultPlatformSettings } from './controlCentreCatalog';
-import { extractApiErrorMessage, parseJsonApiResponse } from './apiClient';
+import { extractApiErrorMessage, safeJsonFetch } from './apiClient';
 import { uploadAndRegisterFile } from './storageService';
 import type {
   ApiKeyRecord,
@@ -33,7 +33,7 @@ async function authedFetch<T>(
   options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } = {}
 ): Promise<T> {
   const token = await user.getIdToken();
-  const res = await fetch(url, {
+  return safeJsonFetch<T>(url, {
     method: options.method || 'GET',
     headers: {
       Accept: 'application/json',
@@ -42,7 +42,6 @@ async function authedFetch<T>(
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   });
-  return parseJsonApiResponse<T>(res, url);
 }
 
 // --- Authenticated Session & Login Audit ---
@@ -139,18 +138,57 @@ export async function fetchPublicPlatformSettings(): Promise<PlatformGlobalSetti
   }
 }
 
-export function adminSavePlatformSettings(
+export async function adminFetchPlatformSettings(
+  user: User
+): Promise<PlatformGlobalSettings> {
+  const defaults = buildDefaultPlatformSettings();
+  const raw = await authedFetch<{
+    ok?: boolean;
+    settings?: Partial<PlatformGlobalSettings>;
+    data?: { settings?: Partial<PlatformGlobalSettings> };
+  }>(user, '/api/admin/platform-settings');
+  const incoming = raw?.data?.settings || raw?.settings || {};
+  return {
+    ...defaults,
+    ...incoming,
+    id: 'global',
+    themeSettings: {
+      ...(defaults.themeSettings || { accentColor: 'royal', compactMode: false }),
+      ...(incoming.themeSettings || {}),
+    },
+    maintenanceMode: {
+      ...defaults.maintenanceMode,
+      ...(incoming.maintenanceMode || {}),
+    },
+    financeSettings: {
+      ...defaults.financeSettings,
+      ...(incoming.financeSettings || {}),
+    },
+    registrationSettings: {
+      ...defaults.registrationSettings,
+      ...(incoming.registrationSettings || {}),
+    },
+  };
+}
+
+export async function adminSavePlatformSettings(
   user: User,
   settings: Partial<PlatformGlobalSettings>
-) {
-  return authedFetch<{ ok: boolean; settings: PlatformGlobalSettings }>(
-    user,
-    '/api/admin/platform-settings',
-    {
-      method: 'PUT',
-      body: settings,
-    }
-  );
+): Promise<{ ok: boolean; settings: PlatformGlobalSettings }> {
+  const res = await authedFetch<{
+    ok?: boolean;
+    success?: boolean;
+    settings?: PlatformGlobalSettings;
+    data?: { settings?: PlatformGlobalSettings };
+  }>(user, '/api/admin/platform-settings', {
+    method: 'PUT',
+    body: settings,
+  });
+  const saved = (res.data?.settings || res.settings || settings) as PlatformGlobalSettings;
+  return {
+    ok: Boolean(res.ok ?? res.success ?? true),
+    settings: saved,
+  };
 }
 
 export function subscribePlatformGlobalSettings(

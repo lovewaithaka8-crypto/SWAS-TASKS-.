@@ -33,6 +33,7 @@ export default function handler(req: IncomingMessage, res: ServerResponse): void
         JSON.stringify({
           success: false,
           ok: false,
+          code: 'INTERNAL_SERVER_ERROR',
           message: msg,
           error: {
             code: 'INTERNAL_SERVER_ERROR',

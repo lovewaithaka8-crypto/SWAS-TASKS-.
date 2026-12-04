@@ -109,7 +109,9 @@ service cloud.firestore {
           'uid', 'email', 'displayName', 'username', 'role',
           'accountStatus', 'statusReason', 'approvedAt', 'approvedBy',
           'rejectedAt', 'rejectedBy', 'suspendedAt', 'suspendedBy', 'suspendedReason',
-          'emailVerified', 'phone', 'phoneVerified', 'photoUrl', 'bio',
+          'deactivatedAt', 'deactivatedBy',
+          'emailVerified', 'identityVerified', 'verifiedAt', 'verifiedBy',
+          'phone', 'phoneVerified', 'photoUrl', 'bio',
           'skills', 'businessName', 'businessIndustry', 'country', 'preferredCurrency',
           'referralCode', 'referredBy',
           'notifyBids', 'notifyMessages', 'notifyPayments', 'publicProfileVisible',
@@ -129,7 +131,10 @@ service cloud.firestore {
         && (!('rejectedBy' in data) || isValidId(data.rejectedBy))
         && (!('suspendedBy' in data) || isValidId(data.suspendedBy))
         && (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 400))
+        && (!('deactivatedBy' in data) || isValidId(data.deactivatedBy))
         && (!('emailVerified' in data) || data.emailVerified is bool)
+        && (!('identityVerified' in data) || data.identityVerified is bool)
+        && (!('verifiedBy' in data) || isValidId(data.verifiedBy))
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
         && (!('phoneVerified' in data) || data.phoneVerified is bool)
         && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
@@ -357,7 +362,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'userId', 'counterpartyId', 'assignmentId', 'taskTitle',
-          'kind', 'amountKes', 'currency', 'status', 'reference',
+          'kind', 'amountKes', 'grossAmountKes', 'platformFeeKes', 'commissionPercent',
+          'currency', 'status', 'reference',
           'provider', 'providerReference', 'withdrawalId', 'auditNote', 'createdAt'
         ])
         && isValidId(data.userId)
@@ -369,6 +375,9 @@ service cloud.firestore {
           'payment_confirmation', 'refund', 'reversal', 'adjustment', 'currency_conversion'
         ]
         && data.amountKes is number && data.amountKes >= 0 && data.amountKes <= 50000000
+        && (!('grossAmountKes' in data) || (data.grossAmountKes is number && data.grossAmountKes >= 0 && data.grossAmountKes <= 50000000))
+        && (!('platformFeeKes' in data) || (data.platformFeeKes is number && data.platformFeeKes >= 0 && data.platformFeeKes <= 50000000))
+        && (!('commissionPercent' in data) || (data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 50))
         && (!('currency' in data) || (data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8))
         && data.status in ['pending_confirmation', 'verified_settled']
         && data.reference is string && data.reference.size() >= 2 && data.reference.size() <= 120
@@ -905,6 +914,12 @@ service cloud.firestore {
             && incoming().clientId == request.auth.uid
             && incoming().status in ['open', 'paused']
             && (!('sourceType' in incoming()) || incoming().sourceType == 'SWAS_ORIGINAL')
+            && (
+              !exists(/databases/$(database)/documents/platformSettings/global)
+              || !('registrationSettings' in get(/databases/$(database)/documents/platformSettings/global).data)
+              || !('allowTaskPosting' in get(/databases/$(database)/documents/platformSettings/global).data.registrationSettings)
+              || get(/databases/$(database)/documents/platformSettings/global).data.registrationSettings.allowTaskPosting == true
+            )
           )
         );
 
@@ -1245,12 +1260,34 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId))
             && getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.status == 'completed'
             && getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.clientId == request.auth.uid
-            && getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.agreedKes == incoming().amountKes
+            && (!('commissionPercent' in incoming()) || (
+              (!exists(/databases/$(database)/documents/platformSettings/global) && incoming().commissionPercent == 10)
+              || (
+                exists(/databases/$(database)/documents/platformSettings/global)
+                && incoming().commissionPercent == get(/databases/$(database)/documents/platformSettings/global).data.financeSettings.platformCommissionPercent
+              )
+            ))
             && (
-              (incoming().kind == 'payment' && incoming().userId == request.auth.uid)
+              (
+                incoming().kind == 'payment'
+                && incoming().userId == request.auth.uid
+                && incoming().amountKes == getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.agreedKes
+              )
               || (
                 incoming().kind == 'earning'
                 && incoming().userId == getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.workerId
+                && (
+                  (
+                    'commissionPercent' in incoming()
+                    && incoming().grossAmountKes == getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.agreedKes
+                    && incoming().amountKes >= getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.agreedKes * (1 - incoming().commissionPercent / 100) - 0.05
+                    && incoming().amountKes <= getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.agreedKes * (1 - incoming().commissionPercent / 100) + 0.05
+                  )
+                  || (
+                    !('commissionPercent' in incoming())
+                    && incoming().amountKes == getAfter(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.agreedKes
+                  )
+                )
               )
             )
           )

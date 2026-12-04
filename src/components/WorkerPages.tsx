@@ -435,6 +435,16 @@ function WorkerBrowseTasks({
         : null;
 
     const list = publicTasks.filter((t) => {
+      if (
+        t.status === 'paused' ||
+        t.status === 'closed' ||
+        t.lifecycleStatus === 'PAUSED' ||
+        t.lifecycleStatus === 'CANCELLED' ||
+        t.lifecycleStatus === 'DRAFT' ||
+        t.lifecycleStatus === 'ARCHIVED'
+      ) {
+        return false;
+      }
       if (statusFilter === 'open' && t.status !== 'open') return false;
       if (category !== 'All' && t.category !== category) return false;
       if (min !== null && Number.isFinite(min) && t.budgetKes < min) return false;

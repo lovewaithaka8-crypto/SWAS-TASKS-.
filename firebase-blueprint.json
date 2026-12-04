@@ -85,6 +85,30 @@
           "type": "boolean",
           "description": "Privacy toggle for public profile visibility."
         },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Email verification status."
+        },
+        "identityVerified": {
+          "type": "boolean",
+          "description": "Administrator-confirmed identity verification status."
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "verifiedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "deactivatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deactivatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -647,6 +671,15 @@
           ]
         },
         "amountKes": {
+          "type": "number"
+        },
+        "grossAmountKes": {
+          "type": "number"
+        },
+        "platformFeeKes": {
+          "type": "number"
+        },
+        "commissionPercent": {
           "type": "number"
         },
         "currency": {

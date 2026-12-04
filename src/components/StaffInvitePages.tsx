@@ -22,6 +22,7 @@ import {
   verifyStaffInvitationToken,
   type VerifyInvitationResponse,
 } from '../lib/controlCentreService';
+import { normalizePhoneToE164, validatePhoneNumber } from '../lib/validation';
 import type { StaffMemberRecord } from '../types/marketplace';
 
 interface StaffInviteRegistrationPageProps {
@@ -120,10 +121,18 @@ export function StaffInviteRegistrationPage({
     setClaimBusy(true);
     setClaimError(null);
     try {
+      let normalizedPhone: string | undefined;
+      if (phone.trim()) {
+        const phoneErr = validatePhoneNumber(phone, 'KE');
+        if (phoneErr) {
+          throw new Error(phoneErr);
+        }
+        normalizedPhone = normalizePhoneToE164(phone, 'KE');
+      }
       await claimStaffInvitation(firebaseUser, {
         token,
         displayName: displayName.trim() || inviteInfo?.staffName,
-        phone: phone.trim(),
+        phone: normalizedPhone,
       });
       setClaimSuccess(true);
       await refreshSessionContext();

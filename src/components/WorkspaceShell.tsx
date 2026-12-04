@@ -52,6 +52,7 @@ import type {
   MarketplaceTask,
   OperationalAuditLog,
   PayoutAccount,
+  PlatformGlobalSettings,
   PolicyAcceptanceRecord,
   PolicyCategory,
   PolicyDocument,
@@ -103,6 +104,7 @@ interface NavGroup {
 
 interface WorkspaceShellProps {
   route: WorkspaceRoute;
+  platformSettings?: PlatformGlobalSettings;
   publicTasks: MarketplaceTask[];
   workerBids: TaskBid[];
   workerAssignments: TaskAssignment[];
@@ -195,6 +197,7 @@ const ROUTE_META: Record<WorkspaceRoute, { title: string; section: string }> = {
 
 export function WorkspaceShell({
   route,
+  platformSettings,
   publicTasks,
   workerBids,
   workerAssignments,
@@ -833,6 +836,7 @@ export function WorkspaceShell({
           ) : (
             <ClientPages
               route={route}
+              platformSettings={platformSettings}
               headerSearch={headerSearch}
               clientTasks={clientTasks}
               clientBids={clientBids}

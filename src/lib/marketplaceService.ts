@@ -479,6 +479,27 @@ export async function createTask(
   const err = validateTaskInput(input);
   if (err) throw new Error(err);
 
+  try {
+    const settingsSnap = await getDoc(doc(db, 'platformSettings', 'global'));
+    if (settingsSnap.exists()) {
+      const reg = settingsSnap.data()?.registrationSettings as
+        | { allowTaskPosting?: boolean }
+        | undefined;
+      if (reg?.allowTaskPosting === false) {
+        throw new Error(
+          'New task posting is currently paused by platform administration. Existing tasks remain unaffected.'
+        );
+      }
+    }
+  } catch (settingsErr) {
+    if (
+      settingsErr instanceof Error &&
+      settingsErr.message.includes('currently paused')
+    ) {
+      throw settingsErr;
+    }
+  }
+
   const taskId = generateDocId('task');
   const payload: Record<string, unknown> = {
     clientId,
@@ -886,19 +907,36 @@ export async function approveAssignmentWork(
   feedback?: string
 ): Promise<void> {
   const cleanFeedback = cleanText(feedback || 'Approved and verified.', SCHEMA_LIMITS.feedbackMax);
+  let netWorkerKes = assignment.agreedKes;
+  let commissionPercent = 10;
   try {
     await runTransaction(db, async (tx) => {
       const asnRef = doc(db, 'assignments', assignment.id);
       const taskRef = doc(db, 'tasks', assignment.taskId);
+      const settingsRef = doc(db, 'platformSettings', 'global');
       const payTxRef = doc(db, 'transactions', `pay_${assignment.id}`);
       const earnTxRef = doc(db, 'transactions', `earn_${assignment.id}`);
 
-      const asnSnap = await tx.get(asnRef);
+      const [asnSnap, settingsSnap] = await Promise.all([
+        tx.get(asnRef),
+        tx.get(settingsRef),
+      ]);
       if (!asnSnap.exists()) throw new Error('Assignment not found.');
       const asnData = asnSnap.data() as Omit<TaskAssignment, 'id'>;
       if (asnData.status !== 'submitted') {
         throw new Error('Only submitted assignments can be approved.');
       }
+
+      const rawPct = Number(
+        settingsSnap.exists()
+          ? settingsSnap.data()?.financeSettings?.platformCommissionPercent ?? 10
+          : 10
+      );
+      commissionPercent = Number.isFinite(rawPct) ? Math.max(0, Math.min(50, rawPct)) : 10;
+      const grossKes = Number(assignment.agreedKes);
+      const platformFeeKes = Math.round(((grossKes * commissionPercent) / 100) * 100) / 100;
+      netWorkerKes = Math.max(0, Math.round((grossKes - platformFeeKes) * 100) / 100);
+      const feeSummary = `Gross KES ${grossKes.toLocaleString('en-KE')} · Platform fee (${commissionPercent}%): KES ${platformFeeKes.toLocaleString('en-KE')} · Net worker earning: KES ${netWorkerKes.toLocaleString('en-KE')}`;
 
       tx.update(asnRef, {
         status: 'completed',
@@ -917,9 +955,13 @@ export async function approveAssignmentWork(
         assignmentId: assignment.id,
         taskTitle: assignment.taskTitle,
         kind: 'payment',
-        amountKes: assignment.agreedKes,
+        amountKes: grossKes,
+        grossAmountKes: grossKes,
+        platformFeeKes,
+        commissionPercent,
         status: 'pending_confirmation',
         reference: `ASN-${assignment.id.slice(-8).toUpperCase()}`,
+        auditNote: feeSummary,
         createdAt: serverTimestamp(),
       });
 
@@ -929,9 +971,13 @@ export async function approveAssignmentWork(
         assignmentId: assignment.id,
         taskTitle: assignment.taskTitle,
         kind: 'earning',
-        amountKes: assignment.agreedKes,
+        amountKes: netWorkerKes,
+        grossAmountKes: grossKes,
+        platformFeeKes,
+        commissionPercent,
         status: 'pending_confirmation',
         reference: `ASN-${assignment.id.slice(-8).toUpperCase()}`,
+        auditNote: feeSummary,
         createdAt: serverTimestamp(),
       });
     });
@@ -941,7 +987,7 @@ export async function approveAssignmentWork(
       actorId: assignment.clientId,
       type: 'work_approved',
       title: 'Work Approved — Pending Settlement',
-      body: `"${assignment.taskTitle}" was approved. KES ${assignment.agreedKes.toLocaleString('en-KE')} added to pending balance awaiting provider confirmation.`,
+      body: `"${assignment.taskTitle}" was approved. Net KES ${netWorkerKes.toLocaleString('en-KE')} (after ${commissionPercent}% platform fee) added to pending balance awaiting confirmation.`,
       linkRoute: 'wallet',
     });
     if (auth.currentUser) {

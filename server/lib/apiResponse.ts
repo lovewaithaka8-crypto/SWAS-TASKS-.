@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 
 export interface StructuredApiError {
@@ -10,6 +11,21 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function ensureCorrelationId(res: Response): string {
+  const existing = res.locals?.correlationId;
+  if (typeof existing === 'string' && existing) {
+    return existing;
+  }
+  const generated = `req_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  if (res.locals) {
+    res.locals.correlationId = generated;
+  }
+  if (!res.headersSent) {
+    res.setHeader('X-Correlation-Id', generated);
+  }
+  return generated;
+}
+
 /**
  * Emits a standardized structured JSON response while preserving top-level legacy keys
  * so both structured `{ success, data }` consumers and existing UI callers work seamlessly.
@@ -20,10 +36,12 @@ export function sendApiSuccess<T extends Record<string, unknown>>(
   options: { message?: string; status?: number } = {}
 ): Response {
   const status = options.status ?? 200;
+  const correlationId = ensureCorrelationId(res);
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   return res.status(status).json({
     success: true,
     ok: true,
+    correlationId,
     ...(options.message ? { message: options.message } : {}),
     data: payload,
     ...(isPlainObject(payload) ? payload : {}),
@@ -32,7 +50,7 @@ export function sendApiSuccess<T extends Record<string, unknown>>(
 
 /**
  * Emits a guaranteed structured JSON error response:
- * { success: false, ok: false, error: { code, message }, message, ...extra }
+ * { success: false, ok: false, code, message, correlationId, error: { code, message }, ...extra }
  */
 export function sendApiError(
   res: Response,
@@ -41,23 +59,26 @@ export function sendApiError(
   message: string,
   extra?: Record<string, unknown>
 ): Response {
+  const correlationId = ensureCorrelationId(res);
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   return res.status(status).json({
+    ...(extra || {}),
     success: false,
     ok: false,
+    code,
     message,
+    correlationId,
     error: {
       code,
       message,
     },
-    ...(extra || {}),
   });
 }
 
 /**
  * Normalizes every `/api/*` response so even direct `res.status(4xx/5xx).json({ error: '...' })`
- * calls produce a valid JSON payload with structured `success` and `error` fields without
- * breaking any legacy keys on 2xx responses.
+ * calls produce a valid JSON payload with structured `success`, `code`, `correlationId`, and `error` fields
+ * without breaking any legacy keys on 2xx responses.
  */
 export function apiJsonEnvelopeMiddleware(
   req: Request,
@@ -69,8 +90,18 @@ export function apiJsonEnvelopeMiddleware(
     return;
   }
 
+  const incomingHeader = req.headers['x-correlation-id'];
+  const sanitizedIncoming =
+    typeof incomingHeader === 'string' && /^[a-zA-Z0-9._-]{4,64}$/.test(incomingHeader.trim())
+      ? incomingHeader.trim()
+      : '';
+  const correlationId =
+    sanitizedIncoming || `req_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  res.locals.correlationId = correlationId;
+
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Correlation-Id', correlationId);
 
   const originalJson = res.json.bind(res);
   res.json = ((body: unknown): Response => {
@@ -80,6 +111,9 @@ export function apiJsonEnvelopeMiddleware(
 
       // Already normalized via sendApiSuccess / sendApiError
       if (typeof obj.success === 'boolean') {
+        if (!obj.correlationId) {
+          obj.correlationId = correlationId;
+        }
         return originalJson(obj);
       }
 
@@ -104,9 +138,15 @@ export function apiJsonEnvelopeMiddleware(
                   ? 'FORBIDDEN'
                   : res.statusCode === 404
                     ? 'NOT_FOUND'
-                    : res.statusCode === 503
-                      ? 'SERVICE_UNAVAILABLE'
-                      : 'REQUEST_ERROR';
+                    : res.statusCode === 409
+                      ? 'CONFLICT'
+                      : res.statusCode === 429
+                        ? 'RATE_LIMITED'
+                        : res.statusCode === 503
+                          ? 'SERVICE_UNAVAILABLE'
+                          : res.statusCode >= 500
+                            ? 'INTERNAL_SERVER_ERROR'
+                            : 'BAD_REQUEST';
 
         const rest: Record<string, unknown> = { ...obj };
         delete rest.error;
@@ -114,7 +154,9 @@ export function apiJsonEnvelopeMiddleware(
           ...rest,
           success: false,
           ok: typeof obj.ok === 'boolean' ? obj.ok : false,
+          code,
           message: typeof obj.message === 'string' ? obj.message : msg,
+          correlationId,
           error: {
             code,
             message: msg,
@@ -125,6 +167,7 @@ export function apiJsonEnvelopeMiddleware(
       return originalJson({
         success: true,
         ok: typeof obj.ok === 'boolean' ? obj.ok : true,
+        correlationId,
         data: obj,
         ...obj,
       });
@@ -133,6 +176,7 @@ export function apiJsonEnvelopeMiddleware(
     return originalJson({
       success: res.statusCode < 400,
       ok: res.statusCode < 400,
+      correlationId,
       data: body,
     });
   }) as Response['json'];
@@ -184,7 +228,7 @@ export function apiGlobalErrorHandler(
       res,
       status,
       status >= 500 ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST',
-      message
+      status >= 500 ? 'An internal server error occurred while processing this request.' : message
     );
     return;
   }

@@ -240,13 +240,24 @@ export function validateUsername(raw: string): string | null {
   return null;
 }
 
-export function validatePhoneNumber(raw: string): string | null {
-  const cleaned = raw.trim();
-  if (!cleaned) return 'Phone number is required.';
-  if (!/^\+?[0-9\s\-()]{7,20}$/.test(cleaned)) {
-    return 'Enter a valid international or local phone number (7–20 digits).';
-  }
-  return null;
+import {
+  SUPPORTED_PHONE_COUNTRIES,
+  detectCountryCodeFromPhone,
+  normalizeAndValidatePhone,
+  normalizePhoneToE164,
+  validatePhoneNumberWithCountry,
+} from '../../shared/phone';
+
+export {
+  SUPPORTED_PHONE_COUNTRIES,
+  detectCountryCodeFromPhone,
+  normalizeAndValidatePhone,
+  normalizePhoneToE164,
+  validatePhoneNumberWithCountry,
+};
+
+export function validatePhoneNumber(raw: string, countryCode = 'KE'): string | null {
+  return validatePhoneNumberWithCountry(raw, countryCode);
 }
 
 export const ALLOWED_SUBMISSION_MIME_TYPES = new Set([

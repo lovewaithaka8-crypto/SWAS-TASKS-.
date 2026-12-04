@@ -529,6 +529,22 @@ function AccountsApprovalTab({
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [reasonsByUid, setReasonsByUid] = useState<Record<string, string>>({});
+  const [rowOverrides, setRowOverrides] = useState<
+    Record<
+      string,
+      {
+        accountStatus?: string;
+        statusReason?: string;
+        emailVerified?: boolean;
+        identityVerified?: boolean;
+      }
+    >
+  >({});
+  const [confirmTarget, setConfirmTarget] = useState<{
+    uid: string;
+    label: string;
+    nextStatus: string;
+  } | null>(null);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -545,6 +561,8 @@ function AccountsApprovalTab({
         role: string;
         accountStatus: string;
         statusReason: string;
+        emailVerified: boolean;
+        identityVerified: boolean;
       }
     >();
 
@@ -559,11 +577,14 @@ function AccountsApprovalTab({
         role: app.role,
         accountStatus: app.accountStatus,
         statusReason: app.statusReason || '',
+        emailVerified: false,
+        identityVerified: false,
       });
     });
 
     registeredUsers.forEach((u) => {
       const existing = map.get(u.uid);
+      const ov = rowOverrides[u.uid];
       map.set(u.uid, {
         uid: u.uid,
         email: u.email,
@@ -572,9 +593,25 @@ function AccountsApprovalTab({
         phone: u.phone || existing?.phone || '',
         country: u.country || existing?.country || 'KE',
         role: u.role,
-        accountStatus: u.accountStatus || existing?.accountStatus || 'ACTIVE',
-        statusReason: u.statusReason || existing?.statusReason || '',
+        accountStatus: ov?.accountStatus || u.accountStatus || existing?.accountStatus || 'ACTIVE',
+        statusReason: ov?.statusReason ?? u.statusReason ?? existing?.statusReason ?? '',
+        emailVerified: ov?.emailVerified ?? Boolean(u.emailVerified),
+        identityVerified: ov?.identityVerified ?? Boolean(u.identityVerified),
       });
+    });
+
+    accountApplications.forEach((app) => {
+      const ov = rowOverrides[app.userId];
+      const cur = map.get(app.userId);
+      if (ov && cur) {
+        map.set(app.userId, {
+          ...cur,
+          accountStatus: ov.accountStatus || cur.accountStatus,
+          statusReason: ov.statusReason ?? cur.statusReason,
+          emailVerified: ov.emailVerified ?? cur.emailVerified,
+          identityVerified: ov.identityVerified ?? cur.identityVerified,
+        });
+      }
     });
 
     const q = search.trim().toLowerCase();
@@ -586,30 +623,48 @@ function AccountsApprovalTab({
       }
       return true;
     });
-  }, [registeredUsers, accountApplications, statusFilter, search]);
+  }, [registeredUsers, accountApplications, rowOverrides, statusFilter, search]);
 
-  const handleStatusUpdate = async (uid: string, nextStatus: string) => {
+  const handleStatusUpdate = async (uid: string, nextStatus: string, verifyOnly = false) => {
     if (!firebaseUser) return;
+    const target = mergedAccounts.find((a) => a.uid === uid);
+    const label = target?.displayName || target?.email || uid;
     const reason = (reasonsByUid[uid] || '').trim();
-    if (nextStatus !== 'ACTIVE' && reason.length < 3) {
+    if (!verifyOnly && nextStatus !== 'ACTIVE' && reason.length < 3) {
       setNotice({
         ok: false,
-        text: `Provide an audit reason before setting account to ${nextStatus}.`,
+        text: `Provide an audit reason (3+ characters) before setting ${label} to ${nextStatus}.`,
       });
       return;
     }
     setBusyUid(uid);
     setNotice(null);
+    setConfirmTarget(null);
     try {
-      await adminUpdateUserStatus(
+      const result = await adminUpdateUserStatus(
         firebaseUser,
         uid,
-        nextStatus,
-        reason || 'Verified and activated by Super Administrator.'
+        verifyOnly ? '' : nextStatus,
+        reason ||
+          (verifyOnly
+            ? 'Verified by administrator.'
+            : 'Verified and activated by Super Administrator.'),
+        verifyOnly ? { action: 'verify', verifyOnly: true } : undefined
       );
+      setRowOverrides((prev) => ({
+        ...prev,
+        [uid]: {
+          accountStatus: result.accountStatus || nextStatus,
+          statusReason: result.statusReason,
+          emailVerified: result.emailVerified,
+          identityVerified: result.identityVerified,
+        },
+      }));
       setNotice({
         ok: true,
-        text: `Updated user ${uid.slice(0, 10)}... to ${nextStatus}.`,
+        text: verifyOnly
+          ? `Verified account for ${label}.`
+          : `Updated ${label} to ${result.accountStatus || nextStatus}.`,
       });
     } catch (err) {
       setNotice({
@@ -627,7 +682,7 @@ function AccountsApprovalTab({
         <div>
           <h3 className="swas-heading-section">User Accounts &amp; Registration Approval Queue</h3>
           <p className="swas-desc mt-0.5">
-            Review applicants, verify profile details, approve accounts to ACTIVE, or restrict/suspend/reject with mandatory audit reasons.
+            Review applicants, verify accounts, approve or unsuspend to ACTIVE, or restrict/suspend/deactivate with mandatory audit reasons.
           </p>
         </div>
 
@@ -651,6 +706,7 @@ function AccountsApprovalTab({
             <option value="RESTRICTED">Restricted</option>
             <option value="SUSPENDED">Suspended</option>
             <option value="REJECTED">Rejected</option>
+            <option value="CLOSED">Deactivated (Closed)</option>
           </select>
         </div>
       </div>
@@ -673,91 +729,184 @@ function AccountsApprovalTab({
         </p>
       ) : (
         <div className="space-y-3">
-          {mergedAccounts.map((acc) => (
-            <div
-              key={acc.uid}
-              className="p-4 rounded-[12px] bg-[#f9fbfe] border border-[#dce5f0] space-y-3"
-            >
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
-                <div>
-                  <p className="text-[14px] font-bold text-[#172b46]">
-                    {acc.displayName}{' '}
-                    {acc.username && (
-                      <span className="font-normal text-[#1265c8]">@{acc.username}</span>
+          {mergedAccounts.map((acc) => {
+            const isSuspendedOrClosed =
+              acc.accountStatus === 'SUSPENDED' ||
+              acc.accountStatus === 'RESTRICTED' ||
+              acc.accountStatus === 'CLOSED';
+            const isConfirming = confirmTarget?.uid === acc.uid;
+            return (
+              <div
+                key={acc.uid}
+                className="p-4 rounded-[12px] bg-[#f9fbfe] border border-[#dce5f0] space-y-3"
+              >
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[14px] font-bold text-[#172b46]">
+                      {acc.displayName}{' '}
+                      {acc.username && (
+                        <span className="font-normal text-[#1265c8]">@{acc.username}</span>
+                      )}
+                      {(acc.identityVerified || acc.emailVerified) && (
+                        <span className="ml-2 inline-block px-2 py-0.5 rounded-full bg-[#eaf8f2] text-[#15966b] text-[11px] font-semibold">
+                          Verified
+                        </span>
+                      )}
+                    </p>
+                    <p className="swas-meta">
+                      {acc.email} · {acc.role.toUpperCase()} · {acc.country} ·{' '}
+                      {acc.phone || 'No phone'}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-[11px] font-bold uppercase ${
+                      acc.accountStatus === 'ACTIVE'
+                        ? 'text-[#15966b]'
+                        : acc.accountStatus === 'PENDING_ADMIN_APPROVAL'
+                          ? 'text-[#d99527]'
+                          : 'text-[#d34552]'
+                    }`}
+                  >
+                    {acc.accountStatus.replace(/_/g, ' ')}
+                  </span>
+                </div>
+
+                {acc.statusReason && (
+                  <p className="text-[12px] text-[#42556f]">
+                    <strong>Current Note:</strong> {acc.statusReason}
+                  </p>
+                )}
+
+                <div className="flex flex-col lg:flex-row lg:items-center gap-2.5 pt-2 border-t border-[#e1e8f2]">
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={reasonsByUid[acc.uid] || ''}
+                    onChange={(e) =>
+                      setReasonsByUid((prev) => ({ ...prev, [acc.uid]: e.target.value }))
+                    }
+                    placeholder="Optional approval note or mandatory reject/suspend/deactivate reason..."
+                    className="flex-1 px-3 py-1.5 swas-input bg-white border border-[#d7e2ef] rounded-[8px]"
+                  />
+                  <div className="flex flex-wrap gap-1.5 shrink-0">
+                    {!acc.identityVerified && (
+                      <button
+                        type="button"
+                        disabled={busyUid === acc.uid}
+                        onClick={() => void handleStatusUpdate(acc.uid, acc.accountStatus, true)}
+                        className="px-3 py-1.5 rounded-[8px] bg-[#e9f2ff] text-[#1265c8] text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        Verify
+                      </button>
                     )}
-                  </p>
-                  <p className="swas-meta">
-                    {acc.email} · {acc.role.toUpperCase()} · {acc.country} ·{' '}
-                    {acc.phone || 'No phone'}
-                  </p>
+                    {acc.accountStatus !== 'ACTIVE' && (
+                      <button
+                        type="button"
+                        disabled={busyUid === acc.uid}
+                        onClick={() => void handleStatusUpdate(acc.uid, 'ACTIVE')}
+                        className="px-3 py-1.5 rounded-[8px] bg-[#15966b] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        {isSuspendedOrClosed ? 'Unsuspend / Reactivate' : 'Approve (Active)'}
+                      </button>
+                    )}
+                    {acc.accountStatus === 'ACTIVE' && (
+                      <button
+                        type="button"
+                        disabled={busyUid === acc.uid}
+                        onClick={() =>
+                          setConfirmTarget({
+                            uid: acc.uid,
+                            label: acc.displayName || acc.email,
+                            nextStatus: 'RESTRICTED',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-[8px] bg-[#fff8ec] border border-[#f5dca8] text-[#8a5708] text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        Restrict
+                      </button>
+                    )}
+                    {(acc.accountStatus === 'ACTIVE' || acc.accountStatus === 'RESTRICTED') && (
+                      <button
+                        type="button"
+                        disabled={busyUid === acc.uid}
+                        onClick={() =>
+                          setConfirmTarget({
+                            uid: acc.uid,
+                            label: acc.displayName || acc.email,
+                            nextStatus: 'SUSPENDED',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-[8px] bg-[#fff0f0] border border-[#f1c7c7] text-[#d34552] text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        Suspend
+                      </button>
+                    )}
+                    {acc.accountStatus !== 'CLOSED' && (
+                      <button
+                        type="button"
+                        disabled={busyUid === acc.uid}
+                        onClick={() =>
+                          setConfirmTarget({
+                            uid: acc.uid,
+                            label: acc.displayName || acc.email,
+                            nextStatus: 'CLOSED',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-[8px] bg-slate-700 text-white text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        Deactivate
+                      </button>
+                    )}
+                    {(acc.accountStatus === 'PENDING_ADMIN_APPROVAL' ||
+                      acc.accountStatus === 'EMAIL_VERIFICATION_PENDING') && (
+                      <button
+                        type="button"
+                        disabled={busyUid === acc.uid}
+                        onClick={() =>
+                          setConfirmTarget({
+                            uid: acc.uid,
+                            label: acc.displayName || acc.email,
+                            nextStatus: 'REJECTED',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-[8px] bg-[#d34552] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        Reject
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <span
-                  className={`text-[11px] font-bold uppercase ${
-                    acc.accountStatus === 'ACTIVE'
-                      ? 'text-[#15966b]'
-                      : acc.accountStatus === 'PENDING_ADMIN_APPROVAL'
-                      ? 'text-[#d99527]'
-                      : 'text-[#d34552]'
-                  }`}
-                >
-                  {acc.accountStatus.replace(/_/g, ' ')}
-                </span>
-              </div>
 
-              {acc.statusReason && (
-                <p className="text-[12px] text-[#42556f]">
-                  <strong>Current Note:</strong> {acc.statusReason}
-                </p>
-              )}
-
-              <div className="flex flex-col lg:flex-row lg:items-center gap-2.5 pt-2 border-t border-[#e1e8f2]">
-                <input
-                  type="text"
-                  maxLength={300}
-                  value={reasonsByUid[acc.uid] || ''}
-                  onChange={(e) =>
-                    setReasonsByUid((prev) => ({ ...prev, [acc.uid]: e.target.value }))
-                  }
-                  placeholder="Optional approval note or mandatory reject/suspend reason..."
-                  className="flex-1 px-3 py-1.5 swas-input bg-white border border-[#d7e2ef] rounded-[8px]"
-                />
-                <div className="flex flex-wrap gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={busyUid === acc.uid}
-                    onClick={() => void handleStatusUpdate(acc.uid, 'ACTIVE')}
-                    className="px-3 py-1.5 rounded-[8px] bg-[#15966b] text-white text-[12px] font-semibold cursor-pointer"
-                  >
-                    Approve (Active)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyUid === acc.uid}
-                    onClick={() => void handleStatusUpdate(acc.uid, 'RESTRICTED')}
-                    className="px-3 py-1.5 rounded-[8px] bg-[#fff8ec] border border-[#f5dca8] text-[#8a5708] text-[12px] font-semibold cursor-pointer"
-                  >
-                    Restrict
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyUid === acc.uid}
-                    onClick={() => void handleStatusUpdate(acc.uid, 'SUSPENDED')}
-                    className="px-3 py-1.5 rounded-[8px] bg-[#fff0f0] border border-[#f1c7c7] text-[#d34552] text-[12px] font-semibold cursor-pointer"
-                  >
-                    Suspend
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyUid === acc.uid}
-                    onClick={() => void handleStatusUpdate(acc.uid, 'REJECTED')}
-                    className="px-3 py-1.5 rounded-[8px] bg-[#d34552] text-white text-[12px] font-semibold cursor-pointer"
-                  >
-                    Reject
-                  </button>
-                </div>
+                {isConfirming && confirmTarget && (
+                  <div className="p-3 rounded-[9px] bg-[#fff0f0] border border-[#f1c7c7] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px] text-[#7a1d26]">
+                    <span>
+                      Confirm setting <strong>{confirmTarget.label}</strong> to{' '}
+                      <strong>{confirmTarget.nextStatus}</strong>?
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyUid === acc.uid}
+                        onClick={() =>
+                          void handleStatusUpdate(acc.uid, confirmTarget.nextStatus)
+                        }
+                        className="px-3 py-1.5 rounded-[8px] bg-[#d34552] text-white font-semibold cursor-pointer"
+                      >
+                        Confirm {confirmTarget.nextStatus}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmTarget(null)}
+                        className="px-3 py-1.5 rounded-[8px] bg-white border border-[#dce5f0] text-[#42556f] font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

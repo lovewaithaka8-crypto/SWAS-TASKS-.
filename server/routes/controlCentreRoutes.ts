@@ -24,6 +24,7 @@ import {
   type DepartmentId,
   type StaffPermissionAction,
 } from '../lib/departments';
+import { normalizeAndValidatePhone } from '../../shared/phone';
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
@@ -219,6 +220,7 @@ function defaultPlatformSettingsPayload() {
       allowWorkerSignup: true,
       allowClientSignup: true,
       requireAdminApproval: true,
+      allowTaskPosting: true,
     },
     updatedBy: 'system',
     updatedAtMs: 0,
@@ -747,138 +749,238 @@ export function registerControlCentreRoutes(app: Express) {
     }
   });
 
-  // 3. Global Live Platform Settings (Public Read, Controlled Write)
-  app.get('/api/public/platform-settings', async (_req, res: Response) => {
+  // 3. Global Live Platform Settings (Public Read, Admin/Staff Read + Controlled Write)
+  function mergePlatformSettingsPayload(
+    data: Record<string, unknown> | undefined
+  ): ReturnType<typeof defaultPlatformSettingsPayload> {
     const defaults = defaultPlatformSettingsPayload();
+    if (!data) return defaults;
+    return {
+      ...defaults,
+      ...data,
+      id: 'global',
+      themeSettings: {
+        ...defaults.themeSettings,
+        ...((data.themeSettings as Record<string, unknown>) || {}),
+      },
+      maintenanceMode: {
+        ...defaults.maintenanceMode,
+        ...((data.maintenanceMode as Record<string, unknown>) || {}),
+      },
+      financeSettings: {
+        ...defaults.financeSettings,
+        ...((data.financeSettings as Record<string, unknown>) || {}),
+      },
+      registrationSettings: {
+        ...defaults.registrationSettings,
+        ...((data.registrationSettings as Record<string, unknown>) || {}),
+      },
+    } as ReturnType<typeof defaultPlatformSettingsPayload>;
+  }
+
+  app.get(
+    ['/api/public/platform-settings', '/api/v1/public/platform-settings'],
+    async (_req, res: Response) => {
+      const defaults = defaultPlatformSettingsPayload();
+      try {
+        const snap = await adminDb.collection('platformSettings').doc('global').get();
+        const settings = mergePlatformSettingsPayload(
+          snap.exists ? (snap.data() as Record<string, unknown>) : undefined
+        );
+        sendApiSuccess(res, { settings });
+      } catch {
+        sendApiSuccess(res, { settings: defaults });
+      }
+    }
+  );
+
+  app.get(
+    ['/api/admin/platform-settings', '/api/v1/admin/platform-settings'],
+    requireControlOrDepartment('platform_settings', 'view'),
+    async (_req: ControlRequest, res: Response) => {
+      try {
+        const snap = await adminDb.collection('platformSettings').doc('global').get();
+        const settings = mergePlatformSettingsPayload(
+          snap.exists ? (snap.data() as Record<string, unknown>) : undefined
+        );
+        sendApiSuccess(
+          res,
+          { settings },
+          { message: 'Platform settings retrieved successfully.' }
+        );
+      } catch (err) {
+        handleControlError(res, err, 'Failed to read platform settings.', 500);
+      }
+    }
+  );
+
+  const handleSavePlatformSettings = async (req: ControlRequest, res: Response) => {
     try {
-      const snap = await adminDb.collection('platformSettings').doc('global').get();
-      if (!snap.exists) {
-        res.json({ ok: true, settings: defaults });
+      const body = (req.body || {}) as Record<string, unknown>;
+      const existingSnap = await adminDb.collection('platformSettings').doc('global').get();
+      const base = mergePlatformSettingsPayload(
+        existingSnap.exists ? (existingSnap.data() as Record<string, unknown>) : undefined
+      );
+      const maint = (body.maintenanceMode || {}) as Record<string, unknown>;
+      const fin = (body.financeSettings || {}) as Record<string, unknown>;
+      const reg = (body.registrationSettings || {}) as Record<string, unknown>;
+      const themeRaw = (body.themeSettings || {}) as Record<string, unknown>;
+
+      const logoUrl = String(body.logoUrl ?? base.logoUrl ?? '').trim().slice(0, 500);
+      if (logoUrl && !isValidHttpUrl(logoUrl) && !logoUrl.startsWith('/')) {
+        sendApiError(
+          res,
+          400,
+          'INVALID_LOGO_URL',
+          'Logo URL must be a valid https:// URL or relative asset path.'
+        );
         return;
       }
-      const data = snap.data() || {};
-      res.json({
-        ok: true,
-        settings: {
-          ...defaults,
-          ...data,
-          id: 'global',
-          maintenanceMode: {
-            ...defaults.maintenanceMode,
-            ...((data.maintenanceMode as Record<string, unknown>) || {}),
-          },
-          financeSettings: {
-            ...defaults.financeSettings,
-            ...((data.financeSettings as Record<string, unknown>) || {}),
-          },
-          registrationSettings: {
-            ...defaults.registrationSettings,
-            ...((data.registrationSettings as Record<string, unknown>) || {}),
-          },
+      const backgroundUrl = String(body.backgroundUrl ?? base.backgroundUrl ?? '')
+        .trim()
+        .slice(0, 500);
+      if (backgroundUrl && !isValidHttpUrl(backgroundUrl) && !backgroundUrl.startsWith('/')) {
+        sendApiError(
+          res,
+          400,
+          'INVALID_BACKGROUND_URL',
+          'Background URL must be a valid https:// URL or relative asset path.'
+        );
+        return;
+      }
+
+      const accentRaw = String(themeRaw.accentColor ?? base.themeSettings.accentColor ?? 'royal').trim();
+      const accentColor =
+        accentRaw === 'navy' || accentRaw === 'emerald' ? accentRaw : 'royal';
+
+      const commission = Number(
+        fin.platformCommissionPercent ?? base.financeSettings.platformCommissionPercent
+      );
+      const minWithdrawalKes = Number(
+        fin.minWithdrawalKes ?? base.financeSettings.minWithdrawalKes
+      );
+      if (!Number.isFinite(commission) || commission < 0 || commission > 50) {
+        sendApiError(
+          res,
+          400,
+          'INVALID_COMMISSION_PERCENT',
+          'Platform commission percentage must be between 0 and 50.'
+        );
+        return;
+      }
+      if (!Number.isFinite(minWithdrawalKes) || minWithdrawalKes < 10) {
+        sendApiError(
+          res,
+          400,
+          'INVALID_MIN_WITHDRAWAL',
+          'Minimum withdrawal must be at least 10 KES.'
+        );
+        return;
+      }
+
+      const supportPhoneRaw = String(body.supportPhone ?? base.supportPhone ?? '').trim().slice(0, 40);
+      const supportPhoneCheck = supportPhoneRaw
+        ? normalizeAndValidatePhone(supportPhoneRaw, 'KE')
+        : null;
+      const supportPhone =
+        supportPhoneCheck && supportPhoneCheck.valid ? supportPhoneCheck.e164 : supportPhoneRaw;
+
+      const nowMs = Date.now();
+      const nextSettings = {
+        id: 'global',
+        siteName:
+          String(body.siteName ?? base.siteName).trim().slice(0, 60) || base.siteName,
+        tagline: String(body.tagline ?? base.tagline).trim().slice(0, 160),
+        logoUrl,
+        backgroundUrl,
+        officialEmail:
+          String(body.officialEmail ?? base.officialEmail).trim().slice(0, 120) ||
+          base.officialEmail,
+        supportPhone,
+        themeSettings: {
+          accentColor,
+          compactMode:
+            themeRaw.compactMode !== undefined
+              ? Boolean(themeRaw.compactMode)
+              : Boolean(base.themeSettings.compactMode),
         },
+        maintenanceMode: {
+          enabled:
+            maint.enabled !== undefined
+              ? Boolean(maint.enabled)
+              : Boolean(base.maintenanceMode.enabled),
+          headline: String(maint.headline ?? base.maintenanceMode.headline)
+            .trim()
+            .slice(0, 140),
+          message: String(maint.message ?? base.maintenanceMode.message)
+            .trim()
+            .slice(0, 600),
+          estimatedReturn: String(
+            maint.estimatedReturn ?? base.maintenanceMode.estimatedReturn
+          )
+            .trim()
+            .slice(0, 80),
+        },
+        financeSettings: {
+          platformCommissionPercent: Math.round(commission * 100) / 100,
+          minWithdrawalKes: Math.round(minWithdrawalKes),
+          defaultCurrency: String(fin.defaultCurrency ?? base.financeSettings.defaultCurrency ?? 'KES')
+            .trim()
+            .toUpperCase()
+            .slice(0, 8),
+        },
+        registrationSettings: {
+          allowWorkerSignup:
+            reg.allowWorkerSignup !== undefined
+              ? reg.allowWorkerSignup !== false
+              : base.registrationSettings.allowWorkerSignup,
+          allowClientSignup:
+            reg.allowClientSignup !== undefined
+              ? reg.allowClientSignup !== false
+              : base.registrationSettings.allowClientSignup,
+          requireAdminApproval:
+            reg.requireAdminApproval !== undefined
+              ? reg.requireAdminApproval !== false
+              : base.registrationSettings.requireAdminApproval,
+          allowTaskPosting:
+            reg.allowTaskPosting !== undefined
+              ? reg.allowTaskPosting !== false
+              : base.registrationSettings.allowTaskPosting !== false,
+        },
+        updatedBy: req.actor!.uid,
+        updatedAtMs: nowMs,
+      };
+
+      await adminDb.collection('platformSettings').doc('global').set(nextSettings);
+      await adminDb.collection('auditLogs').doc(makeId('aud')).set({
+        actorId: req.actor!.uid,
+        actorEmail: req.actor!.email,
+        action: 'update_platform_settings',
+        entityType: 'platform_settings',
+        entityId: 'global',
+        details: `Updated platform settings (siteName="${nextSettings.siteName}", maintenance=${nextSettings.maintenanceMode.enabled}, commission=${nextSettings.financeSettings.platformCommissionPercent}%).`,
+        createdAtMs: nowMs,
       });
-    } catch {
-      res.json({ ok: true, settings: defaults });
+
+      sendApiSuccess(
+        res,
+        { settings: nextSettings },
+        { message: 'Platform settings saved successfully.' }
+      );
+    } catch (err) {
+      handleControlError(res, err, 'Failed to update platform settings.', 500);
     }
-  });
+  };
 
   app.put(
-    '/api/admin/platform-settings',
+    ['/api/admin/platform-settings', '/api/v1/admin/platform-settings'],
     requireControlOrDepartment('platform_settings', 'edit'),
-    async (req: ControlRequest, res: Response) => {
-      try {
-        const body = (req.body || {}) as Record<string, unknown>;
-        const defaults = defaultPlatformSettingsPayload();
-        const maint = (body.maintenanceMode || {}) as Record<string, unknown>;
-        const fin = (body.financeSettings || {}) as Record<string, unknown>;
-        const reg = (body.registrationSettings || {}) as Record<string, unknown>;
-        const themeRaw = (body.themeSettings || {}) as Record<string, unknown>;
-
-        const logoUrl = String(body.logoUrl || '').trim().slice(0, 500);
-        if (logoUrl && !isValidHttpUrl(logoUrl) && !logoUrl.startsWith('/')) {
-          res.status(400).json({ error: 'Logo URL must be a valid https:// URL or relative asset path.' });
-          return;
-        }
-        const backgroundUrl = String(body.backgroundUrl || '').trim().slice(0, 500);
-        if (backgroundUrl && !isValidHttpUrl(backgroundUrl) && !backgroundUrl.startsWith('/')) {
-          res.status(400).json({ error: 'Background URL must be a valid https:// URL or relative asset path.' });
-          return;
-        }
-
-        const accentRaw = String(themeRaw.accentColor || 'royal').trim();
-        const accentColor =
-          accentRaw === 'navy' || accentRaw === 'emerald' ? accentRaw : 'royal';
-
-        const commission = Number(
-          fin.platformCommissionPercent ?? defaults.financeSettings.platformCommissionPercent
-        );
-        const minWithdrawalKes = Number(
-          fin.minWithdrawalKes ?? defaults.financeSettings.minWithdrawalKes
-        );
-        if (!Number.isFinite(commission) || commission < 0 || commission > 50) {
-          res.status(400).json({ error: 'Platform commission percentage must be between 0 and 50.' });
-          return;
-        }
-        if (!Number.isFinite(minWithdrawalKes) || minWithdrawalKes < 10) {
-          res.status(400).json({ error: 'Minimum withdrawal must be at least 10 KES.' });
-          return;
-        }
-
-        const nowMs = Date.now();
-        const nextSettings = {
-          id: 'global',
-          siteName: String(body.siteName || defaults.siteName).trim().slice(0, 60) || defaults.siteName,
-          tagline: String(body.tagline || defaults.tagline).trim().slice(0, 160),
-          logoUrl,
-          backgroundUrl,
-          officialEmail:
-            String(body.officialEmail || defaults.officialEmail).trim().slice(0, 120) ||
-            defaults.officialEmail,
-          supportPhone: String(body.supportPhone || defaults.supportPhone).trim().slice(0, 40),
-          themeSettings: {
-            accentColor,
-            compactMode: Boolean(themeRaw.compactMode),
-          },
-          maintenanceMode: {
-            enabled: Boolean(maint.enabled),
-            headline: String(maint.headline || defaults.maintenanceMode.headline).trim().slice(0, 140),
-            message: String(maint.message || defaults.maintenanceMode.message).trim().slice(0, 600),
-            estimatedReturn: String(
-              maint.estimatedReturn || defaults.maintenanceMode.estimatedReturn
-            )
-              .trim()
-              .slice(0, 80),
-          },
-          financeSettings: {
-            platformCommissionPercent: Math.round(commission * 100) / 100,
-            minWithdrawalKes: Math.round(minWithdrawalKes),
-            defaultCurrency: String(fin.defaultCurrency || 'KES').trim().toUpperCase().slice(0, 8),
-          },
-          registrationSettings: {
-            allowWorkerSignup: reg.allowWorkerSignup !== false,
-            allowClientSignup: reg.allowClientSignup !== false,
-            requireAdminApproval: reg.requireAdminApproval !== false,
-          },
-          updatedBy: req.actor!.uid,
-          updatedAtMs: nowMs,
-        };
-
-        await adminDb.collection('platformSettings').doc('global').set(nextSettings);
-        await adminDb.collection('auditLogs').doc(makeId('aud')).set({
-          actorId: req.actor!.uid,
-          actorEmail: req.actor!.email,
-          action: 'update_platform_settings',
-          entityType: 'platform_settings',
-          entityId: 'global',
-          details: `Updated platform settings (siteName="${nextSettings.siteName}", maintenance=${nextSettings.maintenanceMode.enabled}, commission=${nextSettings.financeSettings.platformCommissionPercent}%).`,
-          createdAtMs: nowMs,
-        });
-
-        res.json({ ok: true, settings: nextSettings });
-      } catch (err) {
-        handleControlError(res, err, 'Failed to update platform settings.');
-      }
-    }
+    handleSavePlatformSettings
+  );
+  app.patch(
+    ['/api/admin/platform-settings', '/api/v1/admin/platform-settings'],
+    requireControlOrDepartment('platform_settings', 'edit'),
+    handleSavePlatformSettings
   );
 
   // Authenticated Admin / Staff Profile Endpoint (supports /api/admin/me & /api/v1/admin/me)
@@ -1097,57 +1199,75 @@ export function registerControlCentreRoutes(app: Express) {
     }
   );
 
-  app.post(
-    ['/api/admin/staff/invitations', '/api/v1/admin/staff/invitations'],
-    requireSuperAdminActor,
-    async (req: ControlRequest, res: Response) => {
-      try {
-        const body = (req.body || {}) as {
-          staffEmail?: string;
-          staffName?: string;
-          staffPhone?: string;
-          department?: DepartmentId;
-          additionalDepartments?: DepartmentId[];
-          roleTitle?: string;
-          assignedRole?: string;
-          staffCode?: string;
-          notes?: string;
-          permissions?: StaffPermissionAction[];
-          expiresInDays?: number;
-          sendEmail?: boolean;
-        };
+  const handleCreateStaffInvitation = async (req: ControlRequest, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        staffEmail?: string;
+        staffName?: string;
+        staffPhone?: string;
+        department?: DepartmentId;
+        additionalDepartments?: DepartmentId[];
+        roleTitle?: string;
+        assignedRole?: string;
+        staffCode?: string;
+        notes?: string;
+        permissions?: StaffPermissionAction[];
+        expiresInDays?: number;
+        sendEmail?: boolean;
+      };
 
-        const staffEmail = String(body.staffEmail || '').trim().toLowerCase();
-        const staffName = String(body.staffName || '').trim().slice(0, 80);
-        const staffPhone = String(body.staffPhone || '').trim().slice(0, 24);
-        const department = String(body.department || '').trim() as DepartmentId;
-        const roleTitle = String(body.roleTitle || '').trim().slice(0, 80);
-        const assignedRole = String(body.assignedRole || roleTitle || 'Department Staff')
-          .trim()
-          .slice(0, 80);
-        const staffCode = String(body.staffCode || '').trim().slice(0, 40);
-        const notes = String(body.notes || '').trim().slice(0, 400);
+      const staffEmail = String(body.staffEmail || '').trim().toLowerCase();
+      const staffName = String(body.staffName || '').trim().slice(0, 80);
+      const rawStaffPhone = String(body.staffPhone || '').trim().slice(0, 24);
+      let staffPhone = '';
+      if (rawStaffPhone) {
+        const phoneCheck = normalizeAndValidatePhone(rawStaffPhone, 'KE');
+        if (!phoneCheck.valid) {
+          sendApiError(
+            res,
+            400,
+            'INVALID_PHONE_NUMBER',
+            phoneCheck.error || 'Provide a valid phone number or leave it blank.'
+          );
+          return;
+        }
+        staffPhone = phoneCheck.e164;
+      }
 
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(staffEmail) || staffEmail.length > 254) {
-          res.status(400).json({ error: 'Provide a valid staff email address.' });
-          return;
-        }
-        if (staffName.length < 2) {
-          res.status(400).json({ error: 'Staff full name must be at least 2 characters.' });
-          return;
-        }
-        if (staffPhone && staffPhone.replace(/[^0-9+]/g, '').length < 7) {
-          res.status(400).json({ error: 'Provide a valid phone number or leave it blank.' });
-          return;
-        }
-        if (!VALID_DEPARTMENTS.has(department)) {
-          res.status(400).json({ error: 'Select a valid department for this staff invitation.' });
-          return;
-        }
-        if (roleTitle.length < 2) {
-          res.status(400).json({ error: 'Specify the staff role title.' });
-          return;
-        }
+      const department = String(body.department || '').trim() as DepartmentId;
+      const roleTitle = String(body.roleTitle || '').trim().slice(0, 80);
+      const assignedRole = String(body.assignedRole || roleTitle || 'Department Staff')
+        .trim()
+        .slice(0, 80);
+      const staffCode = String(body.staffCode || '').trim().slice(0, 40);
+      const notes = String(body.notes || '').trim().slice(0, 400);
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(staffEmail) || staffEmail.length > 254) {
+        sendApiError(res, 400, 'INVALID_EMAIL', 'Provide a valid staff email address.');
+        return;
+      }
+      if (staffName.length < 2) {
+        sendApiError(
+          res,
+          400,
+          'INVALID_STAFF_NAME',
+          'Staff full name must be at least 2 characters.'
+        );
+        return;
+      }
+      if (!VALID_DEPARTMENTS.has(department)) {
+        sendApiError(
+          res,
+          400,
+          'INVALID_DEPARTMENT',
+          'Select a valid department for this staff invitation.'
+        );
+        return;
+      }
+      if (roleTitle.length < 2) {
+        sendApiError(res, 400, 'INVALID_ROLE_TITLE', 'Specify the staff role title.');
+        return;
+      }
 
         const additionalDepartments = Array.isArray(body.additionalDepartments)
           ? Array.from(
@@ -1365,20 +1485,77 @@ export function registerControlCentreRoutes(app: Express) {
           };
         }
 
-        res.json({
-          ok: true,
-          invitationId,
-          workplaceId,
-          staffRecordId,
-          workplace: workplacePayload,
-          shareablePath,
-          emailSent: emailResult.sent,
-          emailStatus: emailResult.status,
-          emailLogId: emailResult.logId,
-          emailReason: emailResult.reason,
-        });
+        sendApiSuccess(
+          res,
+          {
+            invitationId,
+            workplaceId,
+            staffRecordId,
+            workplace: workplacePayload,
+            shareablePath,
+            emailSent: emailResult.sent,
+            emailStatus: emailResult.status,
+            emailLogId: emailResult.logId,
+            emailReason: emailResult.reason,
+          },
+          { message: 'Staff workplace provisioned and invitation created.' }
+        );
       } catch (err) {
-        handleControlError(res, err, 'Failed to create staff invitation and workplace.');
+        handleControlError(res, err, 'Failed to create staff invitation and workplace.', 500);
+      }
+  };
+
+  app.post(
+    [
+      '/api/admin/staff/invitations',
+      '/api/v1/admin/staff/invitations',
+      '/api/admin/invitations',
+      '/api/v1/admin/invitations',
+    ],
+    requireSuperAdminActor,
+    handleCreateStaffInvitation
+  );
+
+  app.get(
+    ['/api/admin/invitations', '/api/v1/admin/invitations'],
+    requireSuperAdminActor,
+    async (_req: ControlRequest, res: Response) => {
+      try {
+        const nowMs = Date.now();
+        const invitesSnap = await adminDb.collection('staffInvitations').get();
+        const invitations = invitesSnap.docs
+          .map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            const { tokenHash: _omit, ...safe } = data;
+            const rawStatus = String(data.status || 'INVITED');
+            const isExpired =
+              Number(data.expiresAtMs || 0) > 0 && Number(data.expiresAtMs || 0) < nowMs;
+            const effectiveStatus =
+              CLAIMABLE_INVITE_STATUSES.has(rawStatus) && isExpired ? 'EXPIRED' : rawStatus;
+            return {
+              id: d.id,
+              ...safe,
+              status: effectiveStatus,
+              shareablePath: CLAIMABLE_INVITE_STATUSES.has(effectiveStatus)
+                ? data.shareablePath || ''
+                : '',
+            };
+          })
+          .sort(
+            (a: Record<string, unknown>, b: Record<string, unknown>) =>
+              Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0)
+          );
+        sendApiSuccess(
+          res,
+          {
+            invitations,
+            staffInvitations: invitations,
+            total: invitations.length,
+          },
+          { message: 'Staff invitations retrieved successfully.' }
+        );
+      } catch (err) {
+        handleControlError(res, err, 'Failed to load staff invitations.', 500);
       }
     }
   );
@@ -1451,9 +1628,23 @@ export function registerControlCentreRoutes(app: Express) {
       };
       const token = String(body.token || '').trim();
       const displayName = String(body.displayName || '').trim().slice(0, 80);
-      const phone = String(body.phone || '').trim().slice(0, 24);
+      const rawPhone = String(body.phone || '').trim().slice(0, 24);
+      let phone = '';
+      if (rawPhone) {
+        const phoneCheck = normalizeAndValidatePhone(rawPhone, 'KE');
+        if (!phoneCheck.valid) {
+          sendApiError(
+            res,
+            400,
+            'INVALID_PHONE_NUMBER',
+            phoneCheck.error || 'Enter a valid international or Kenyan phone number.'
+          );
+          return;
+        }
+        phone = phoneCheck.e164;
+      }
       if (!token || token.length < 16) {
-        res.status(400).json({ error: 'Valid staff invitation token is required.' });
+        sendApiError(res, 400, 'INVALID_INVITATION_TOKEN', 'Valid staff invitation token is required.');
         return;
       }
 
@@ -1707,6 +1898,8 @@ export function registerControlCentreRoutes(app: Express) {
       let finalPerms: StaffPermissionAction[] = ['view'];
       let finalRoleTitle = 'Staff Officer';
 
+      let finalExtra: DepartmentId[] = [];
+
       await adminDb.runTransaction(async (tx) => {
         const staffRef = adminDb.collection('staffMembers').doc(targetUid);
         const snap = await tx.get(staffRef);
@@ -1743,6 +1936,7 @@ export function registerControlCentreRoutes(app: Express) {
           : Array.isArray(existing.additionalDepartments)
             ? (existing.additionalDepartments as DepartmentId[])
             : [];
+        finalExtra = nextExtra;
 
         const nextPerms = Array.isArray(body.permissions)
           ? Array.from(
@@ -1842,6 +2036,27 @@ export function registerControlCentreRoutes(app: Express) {
           createdAtMs: nowMs,
         });
       });
+
+      // Sync Firebase Auth custom claims for Storage rules & token RBAC best-effort
+      if (!targetUid.startsWith('pending_')) {
+        try {
+          const existingAuthUser = await adminAuth.getUser(targetUid).catch(() => null);
+          const prevClaims = (existingAuthUser?.customClaims || {}) as Record<string, unknown>;
+          const isActiveStaff = finalStatus === 'ACTIVE';
+          await adminAuth.setCustomUserClaims(targetUid, {
+            ...prevClaims,
+            role: isActiveStaff ? 'staff' : 'user',
+            superAdmin: Boolean(prevClaims.superAdmin),
+            staffDepartment: isActiveStaff ? finalDept : null,
+            staffDepartments: isActiveStaff ? [finalDept, ...finalExtra] : [],
+          });
+          if (finalStatus === 'SUSPENDED' || finalStatus === 'REVOKED') {
+            await adminAuth.revokeRefreshTokens(targetUid);
+          }
+        } catch {
+          // Best-effort Auth claims sync; server & Firestore rules also verify staffMembers doc
+        }
+      }
 
       if (staffEmail) {
         const deptLabel = DEPARTMENT_LABELS[finalDept as DepartmentId]?.label || finalDept;
@@ -2148,16 +2363,19 @@ export function registerControlCentreRoutes(app: Express) {
           reason?: string;
         };
         if (!workplaceId || !body.action) {
-          res.status(400).json({ error: 'Workplace ID and lifecycle action are required.' });
+          sendApiError(res, 400, 'INVALID_WORKPLACE_ACTION', 'Workplace ID and lifecycle action are required.');
           return;
         }
         if (
           ['reject', 'deactivate', 'suspend'].includes(body.action) &&
           String(body.reason || '').trim().length < 3
         ) {
-          res.status(400).json({
-            error: `Provide a reason (3+ characters) before ${body.action}ing this workplace.`,
-          });
+          sendApiError(
+            res,
+            400,
+            'REASON_REQUIRED',
+            `Provide a reason (3+ characters) before ${body.action}ing this workplace.`
+          );
           return;
         }
 
@@ -2166,6 +2384,8 @@ export function registerControlCentreRoutes(app: Express) {
         let staffEmail = '';
         let staffName = '';
         let deptLabel = '';
+        let wpDept = '';
+        let wpExtra: string[] = [];
         let roleTitle = '';
         let linkedUid: string | null = null;
         let perms: StaffPermissionAction[] = ['view'];
@@ -2173,19 +2393,27 @@ export function registerControlCentreRoutes(app: Express) {
         await adminDb.runTransaction(async (tx) => {
           const wpRef = adminDb.collection('staffWorkplaces').doc(workplaceId);
           const wpSnap = await tx.get(wpRef);
-          if (!wpSnap.exists) throw new Error('Staff workplace not found.');
+          if (!wpSnap.exists) {
+            throw new ControlHttpError(404, 'WORKPLACE_NOT_FOUND', 'Staff workplace not found.');
+          }
           const wp = wpSnap.data()!;
 
           linkedUid = wp.linkedUid ? String(wp.linkedUid) : null;
           staffEmail = String(wp.staffEmail || '');
           staffName = String(wp.staffName || 'Staff Member');
+          wpDept = String(wp.department || '');
+          wpExtra = Array.isArray(wp.additionalDepartments)
+            ? (wp.additionalDepartments as string[])
+            : [];
           deptLabel = String(wp.departmentLabel || wp.department || 'Staff');
           roleTitle = String(wp.roleTitle || 'Staff Officer');
           perms = Array.isArray(wp.permissions) ? (wp.permissions as StaffPermissionAction[]) : ['view'];
 
           const action = body.action!;
           if ((action === 'activate' || action === 'reactivate') && !linkedUid) {
-            throw new Error(
+            throw new ControlHttpError(
+              400,
+              'WORKPLACE_UNCLAIMED',
               'This provisioned workplace has not been claimed by the invited email account yet.'
             );
           }
@@ -2263,6 +2491,26 @@ export function registerControlCentreRoutes(app: Express) {
           });
         });
 
+        if (linkedUid && !String(linkedUid).startsWith('pending_')) {
+          try {
+            const existingAuthUser = await adminAuth.getUser(linkedUid).catch(() => null);
+            const prevClaims = (existingAuthUser?.customClaims || {}) as Record<string, unknown>;
+            const isActiveWp = nextWpStatus === 'ACTIVE';
+            await adminAuth.setCustomUserClaims(linkedUid, {
+              ...prevClaims,
+              role: isActiveWp ? 'staff' : 'user',
+              superAdmin: Boolean(prevClaims.superAdmin),
+              staffDepartment: isActiveWp ? wpDept : null,
+              staffDepartments: isActiveWp ? [wpDept, ...wpExtra].filter(Boolean) : [],
+            });
+            if (nextWpStatus === 'SUSPENDED' || nextWpStatus === 'REVOKED') {
+              await adminAuth.revokeRefreshTokens(linkedUid);
+            }
+          } catch {
+            // Best-effort Auth claims sync
+          }
+        }
+
         if (staffEmail) {
           void dispatchTemplatedEmail({
             templateId: 'workplace_activation',
@@ -2297,7 +2545,7 @@ export function registerControlCentreRoutes(app: Express) {
           });
         }
 
-        res.json({ ok: true, workplaceId, status: nextWpStatus });
+        sendApiSuccess(res, { workplaceId, status: nextWpStatus });
       } catch (err) {
         handleControlError(res, err, 'Unable to update workplace lifecycle status.');
       }
@@ -2552,7 +2800,7 @@ export function registerControlCentreRoutes(app: Express) {
           details: `Revoked staff invitation ${id}.`,
           createdAtMs: nowMs,
         });
-        res.json({ ok: true });
+        sendApiSuccess(res, {});
       } catch (err) {
         handleControlError(res, err, 'Failed to revoke staff invitation.');
       }
@@ -2567,7 +2815,7 @@ export function registerControlCentreRoutes(app: Express) {
       actorCanAccessDepartment(actor, 'task_monitoring', 'view') ||
       actorCanAccessDepartment(actor, 'client_management', 'view');
     if (!allowed) {
-      res.status(403).json({ error: 'Department authorization required.' });
+      sendApiError(res, 403, 'DEPARTMENT_FORBIDDEN', 'Department authorization required.');
       return;
     }
 
@@ -2577,8 +2825,7 @@ export function registerControlCentreRoutes(app: Express) {
         adminDb.collection('assignments').get(),
         adminDb.collection('supportTickets').get(),
       ]);
-      res.json({
-        ok: true,
+      sendApiSuccess(res, {
         bids: bidsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
         assignments: assignSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
         supportTickets: ticketsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
@@ -2599,7 +2846,7 @@ export function registerControlCentreRoutes(app: Express) {
           note?: string;
         };
         if (!taskId || !body.action) {
-          res.status(400).json({ error: 'Task ID and moderation action required.' });
+          sendApiError(res, 400, 'INVALID_MODERATION', 'Task ID and moderation action required.');
           return;
         }
         const nowMs = Date.now();
@@ -2625,7 +2872,7 @@ export function registerControlCentreRoutes(app: Express) {
           details: `Task ${taskId} moderated (${body.action}). ${body.note || ''}`.trim(),
           createdAtMs: nowMs,
         });
-        res.json({ ok: true });
+        sendApiSuccess(res, { taskId, action: body.action });
       } catch (err) {
         handleControlError(res, err, 'Failed to moderate task.');
       }
@@ -2650,7 +2897,7 @@ export function registerControlCentreRoutes(app: Express) {
         .sort((a: Record<string, unknown>, b: Record<string, unknown>) =>
           Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0)
         );
-      res.json({ ok: true, disputes });
+      sendApiSuccess(res, { disputes });
     } catch (err) {
       handleControlError(res, err, 'Failed to load disputes.');
     }
@@ -2901,8 +3148,7 @@ export function registerControlCentreRoutes(app: Express) {
         const sortDesc = (a: Record<string, unknown>, b: Record<string, unknown>) =>
           Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0);
 
-        res.json({
-          ok: true,
+        sendApiSuccess(res, {
           connectedApps: appsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortDesc),
           apiKeys: keysSnap.docs
             .map((d) => {
@@ -3182,7 +3428,7 @@ export function registerControlCentreRoutes(app: Express) {
         actorCanAccessDepartment(actor, 'platform_settings', 'view') ||
         actorCanAccessDepartment(actor, 'api_management', 'view');
       if (!allowed) {
-        res.status(403).json({ error: 'System health telemetry access denied.' });
+        sendApiError(res, 403, 'FORBIDDEN', 'System health telemetry access denied.');
         return;
       }
 
@@ -3291,8 +3537,7 @@ export function registerControlCentreRoutes(app: Express) {
         missingServerEnv.push('SMTP_HOST / SMTP_USER / SMTP_PASS');
       }
 
-      res.json({
-        success: true,
+      sendApiSuccess(res, {
         ok: firebaseHealth.firestoreReadable,
         checkedAt: new Date().toISOString(),
         maintenanceModeEnabled,

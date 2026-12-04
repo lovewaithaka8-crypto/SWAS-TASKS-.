@@ -97,7 +97,14 @@ import {
   subscribeTaskSubmissionsForUser,
   subscribeWalletLedgerForUser,
 } from './lib/operationalService';
-import { normalizeUsername, validatePhoneNumber, validateUsername } from './lib/validation';
+import {
+  SUPPORTED_PHONE_COUNTRIES,
+  detectCountryCodeFromPhone,
+  normalizePhoneToE164,
+  normalizeUsername,
+  validatePhoneNumber,
+  validateUsername,
+} from './lib/validation';
 import { PolicyReaderModal } from './components/PolicyCentrePages';
 import {
   ADMIN_ONLY_ROUTES,
@@ -409,7 +416,7 @@ function RoleOnboardingGate({ policies }: { policies: PolicyDocument[] }) {
       setErrorMsg(`Username "@${normalizeUsername(username)}" is already taken.`);
       return;
     }
-    const pErr = validatePhoneNumber(phone);
+    const pErr = validatePhoneNumber(phone, country);
     if (pErr) {
       setErrorMsg(pErr);
       return;
@@ -421,11 +428,12 @@ function RoleOnboardingGate({ policies }: { policies: PolicyDocument[] }) {
     setBusy(true);
     setErrorMsg(null);
     try {
+      const normalizedPhone = normalizePhoneToE164(phone, country);
       await completeOnboarding({
         role,
         displayName: displayName.trim() || undefined,
         username: normalizeUsername(username),
-        phone: phone.trim(),
+        phone: normalizedPhone,
         country,
         businessName: role === 'client' ? businessName.trim() || undefined : undefined,
         acceptedPolicies: requiredDocs.map((policy) => ({
@@ -531,8 +539,15 @@ function RoleOnboardingGate({ policies }: { policies: PolicyDocument[] }) {
                 type="tel"
                 required
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+2547..."
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPhone(val);
+                  const detected = detectCountryCodeFromPhone(val);
+                  if (detected && detected !== country) {
+                    setCountry(detected);
+                  }
+                }}
+                placeholder={(SUPPORTED_PHONE_COUNTRIES[country] || SUPPORTED_PHONE_COUNTRIES.KE).placeholder}
                 className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px]"
               />
             </div>
@@ -1338,6 +1353,7 @@ function AppRouter() {
       <>
         <WorkspaceShell
           route={route}
+          platformSettings={platformSettings}
           publicTasks={publicTasks}
           workerBids={workerBids}
           workerAssignments={workerAssignments}
@@ -1397,6 +1413,7 @@ function AppRouter() {
           task={activeTask}
           workerBids={workerBids}
           isSaved={isSavedTask}
+          platformSettings={platformSettings}
           onClose={() => setSelectedTask(null)}
           onNavigate={navigate}
           onOpenChat={handleOpenChat}
@@ -1442,6 +1459,7 @@ function AppRouter() {
         task={activeTask}
         workerBids={workerBids}
         isSaved={isSavedTask}
+        platformSettings={platformSettings}
         onClose={() => setSelectedTask(null)}
         onNavigate={navigate}
         onOpenChat={handleOpenChat}

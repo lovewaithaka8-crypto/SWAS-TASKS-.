@@ -29,6 +29,7 @@ import {
   TASK_CATEGORIES,
   type LedgerTransaction,
   type MarketplaceTask,
+  type PlatformGlobalSettings,
   type PublicProfile,
   type TaskAssignment,
   type TaskBid,
@@ -39,6 +40,7 @@ import {
 
 interface ClientPagesProps {
   route: WorkspaceRoute;
+  platformSettings?: PlatformGlobalSettings;
   headerSearch: string;
   clientTasks: MarketplaceTask[];
   clientBids: TaskBid[];
@@ -51,6 +53,7 @@ interface ClientPagesProps {
 
 export function ClientPages({
   route,
+  platformSettings,
   headerSearch,
   clientTasks,
   clientBids,
@@ -73,7 +76,13 @@ export function ClientPages({
     );
   }
   if (route === 'post-task') {
-    return <PostTaskView onNavigate={onNavigate} onOpenPublicPolicy={onOpenPublicPolicy} />;
+    return (
+      <PostTaskView
+        platformSettings={platformSettings}
+        onNavigate={onNavigate}
+        onOpenPublicPolicy={onOpenPublicPolicy}
+      />
+    );
   }
   if (route === 'manage-tasks') {
     return (
@@ -100,6 +109,7 @@ export function ClientPages({
     return (
       <ActiveProjectsView
         clientAssignments={clientAssignments}
+        platformSettings={platformSettings}
         onNavigate={onNavigate}
         onOpenChat={onOpenChat}
         onOpenPublicPolicy={onOpenPublicPolicy}
@@ -371,13 +381,16 @@ function ClientOverview({
 }
 
 function PostTaskView({
+  platformSettings,
   onNavigate,
   onOpenPublicPolicy,
 }: {
+  platformSettings?: PlatformGlobalSettings;
   onNavigate: (route: WorkspaceRoute) => void;
   onOpenPublicPolicy?: (slug?: string | null) => void;
 }) {
   const { firebaseUser, userPrivate } = useAuth();
+  const postingAllowed = platformSettings?.registrationSettings?.allowTaskPosting !== false;
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<TaskCategory>(TASK_CATEGORIES[0]);
   const [description, setDescription] = useState('');
@@ -416,6 +429,12 @@ function PostTaskView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !userPrivate) return;
+    if (!postingAllowed) {
+      setErrorMsg(
+        'New task posting is currently paused by platform administration. Existing tasks remain unaffected.'
+      );
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     setCreatedId(null);
@@ -450,6 +469,12 @@ function PostTaskView({
         <p className="swas-body mt-1">
           Specify deliverables, skills, KES budget, and deadline for qualified workers to bid.
         </p>
+
+        {!postingAllowed && (
+          <div className="mt-4 p-4 rounded-[9px] bg-[#fff8ec] border border-[#f5dca8] text-[13px] text-[#8a5708]">
+            New task posting is currently paused by platform administration. Active tasks and ongoing projects remain accessible.
+          </div>
+        )}
 
         {createdId && (
           <div className="mt-4 p-4 rounded-[9px] bg-[#eaf8f2] border border-[#bce8d4] text-[13px] text-[#15966b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -658,10 +683,10 @@ function PostTaskView({
           <div className="pt-2 flex items-center gap-3">
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || !postingAllowed}
               className="px-5 py-2.5 swas-btn-primary swas-btn-text rounded-[9px] disabled:opacity-60 cursor-pointer"
             >
-              {busy ? 'Publishing...' : 'Publish Task'}
+              {!postingAllowed ? 'Task Posting Paused' : busy ? 'Publishing...' : 'Publish Task'}
             </button>
             <button
               type="button"
@@ -1204,16 +1229,22 @@ function ReceivedBidsView({
 
 function ActiveProjectsView({
   clientAssignments,
+  platformSettings,
   onNavigate,
   onOpenChat,
   onOpenPublicPolicy,
 }: {
   clientAssignments: TaskAssignment[];
+  platformSettings?: PlatformGlobalSettings;
   onNavigate: (route: WorkspaceRoute) => void;
   onOpenChat: (conversationId: string) => void;
   onOpenPublicPolicy?: (slug?: string | null) => void;
 }) {
   const { firebaseUser, userPrivate } = useAuth();
+  const commissionPct = Math.max(
+    0,
+    Math.min(50, Number(platformSettings?.financeSettings?.platformCommissionPercent ?? 10))
+  );
   const active = useMemo(
     () => clientAssignments.filter((a) => a.status !== 'completed'),
     [clientAssignments]
@@ -1386,6 +1417,14 @@ function ActiveProjectsView({
                 </>
               )}
             </div>
+
+            <p className="text-[12px] text-[#5b6d85]">
+              Settlement preview: Gross {formatKes(asn.agreedKes)} · Platform fee ({commissionPct}%):{' '}
+              {formatKes(Math.round(((asn.agreedKes * commissionPct) / 100) * 100) / 100)} · Worker net:{' '}
+              {formatKes(
+                Math.max(0, Math.round((asn.agreedKes - (asn.agreedKes * commissionPct) / 100) * 100) / 100)
+              )}
+            </p>
 
             {onOpenPublicPolicy && (
               <p className="text-[12px] text-[#5b6d85]">

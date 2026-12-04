@@ -1,7 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowRight, CheckCircle2, Eye, EyeOff, Search, ShieldCheck, Smartphone } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { formatKes, normalizeUsername, validatePhoneNumber, validateUsername } from '../lib/validation';
+import {
+  SUPPORTED_PHONE_COUNTRIES,
+  detectCountryCodeFromPhone,
+  formatKes,
+  normalizePhoneToE164,
+  normalizeUsername,
+  validatePhoneNumber,
+  validateUsername,
+} from '../lib/validation';
 import { checkUsernameAvailability } from '../lib/operationalService';
 import {
   TASK_CATEGORIES,
@@ -165,7 +173,9 @@ function HomeView({
   onCategoryPick: (cat: TaskCategory) => void;
 }) {
   const { firebaseUser, userPrivate } = useAuth();
-  const openTasks = tasks.filter((t) => t.status === 'open');
+  const openTasks = tasks.filter(
+    (t) => t.status === 'open' && (!t.lifecycleStatus || t.lifecycleStatus === 'PUBLISHED')
+  );
   const featured = openTasks.slice(0, 3);
   const siteName = (platformSettings?.siteName || 'SWAS TASKS').trim() || 'SWAS TASKS';
   const tagline = (platformSettings?.tagline || '').trim();
@@ -553,7 +563,13 @@ function PublicTasksView({
   onNavigate: (route: AppRoute) => void;
 }) {
   const { firebaseUser, userPrivate } = useAuth();
-  const openTasks = useMemo(() => tasks.filter((t) => t.status === 'open'), [tasks]);
+  const openTasks = useMemo(
+    () =>
+      tasks.filter(
+        (t) => t.status === 'open' && (!t.lifecycleStatus || t.lifecycleStatus === 'PUBLISHED')
+      ),
+    [tasks]
+  );
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -929,11 +945,12 @@ function AuthView({
       return;
     }
 
-    const phoneErr = validatePhoneNumber(phone);
+    const phoneErr = validatePhoneNumber(phone, country);
     if (phoneErr) {
       setLocalError(phoneErr);
       return;
     }
+    const normalizedPhone = normalizePhoneToE164(phone, country);
 
     if (password !== confirmPassword) {
       setLocalError('Passwords do not match. Please confirm your password.');
@@ -945,7 +962,7 @@ function AuthView({
       password,
       displayName,
       username: cleanUname,
-      phone: phone.trim(),
+      phone: normalizedPhone,
       country,
       role,
       businessName,
@@ -991,7 +1008,7 @@ function AuthView({
         setLocalError('Unable to verify username availability right now. Check connection and try again.');
         return;
       }
-      const phoneErr = validatePhoneNumber(phone);
+      const phoneErr = validatePhoneNumber(phone, country);
       if (phoneErr) {
         setLocalError(phoneErr);
         return;
@@ -1003,7 +1020,7 @@ function AuthView({
             role,
             displayName: displayName.trim() || undefined,
             username: normalizeUsername(username),
-            phone: phone.trim(),
+            phone: normalizePhoneToE164(phone, country),
             country,
             businessName: role === 'client' ? businessName.trim() || undefined : undefined,
             acceptedPolicies: buildAcceptedPayload(),
@@ -1161,7 +1178,7 @@ function AuthView({
             {mode !== 'forgot-password' && loginMethod !== 'phone' && (
               <div className="mt-4 p-3 rounded-[9px] bg-[#f7faff] border border-[#dce5f0] text-[12px] text-[#42556f] leading-relaxed">
                 {emailAuthUnavailable
-                  ? 'Email and password authentication is temporarily unavailable while our team completes setup. Please use Continue with Google below.'
+                  ? 'Firebase Console returned Email/Password provider disabled (auth/operation-not-allowed). Enable Email/Password in Firebase Console → Authentication → Sign-in method, or use Continue with Google below.'
                   : 'Sign in with your verified credentials or Continue with Google below. Super Admin and Department Staff are automatically routed after verification.'}
               </div>
             )}
@@ -1274,10 +1291,20 @@ function AuthView({
                         minLength={7}
                         maxLength={24}
                         value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="+254 712 345 678"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setPhone(val);
+                          const detected = detectCountryCodeFromPhone(val);
+                          if (detected && detected !== country) {
+                            setCountry(detected);
+                          }
+                        }}
+                        placeholder={(SUPPORTED_PHONE_COUNTRIES[country] || SUPPORTED_PHONE_COUNTRIES.KE).placeholder}
                         className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
                       />
+                      <p className="mt-1 text-[11px] text-[#5b6d85]">
+                        {(SUPPORTED_PHONE_COUNTRIES[country] || SUPPORTED_PHONE_COUNTRIES.KE).localHint}
+                      </p>
                     </div>
                     <div>
                       <label htmlFor="auth-country" className="block swas-label mb-1.5">
@@ -1326,7 +1353,7 @@ function AuthView({
                 <>
                   <div>
                     <label htmlFor="auth-login-phone" className="block swas-label mb-1.5">
-                      Phone Number (International E.164 Format)
+                      Phone Number (Kenyan 07/01 or E.164 Format)
                     </label>
                     <input
                       id="auth-login-phone"
@@ -1335,7 +1362,7 @@ function AuthView({
                       disabled={otpSent}
                       value={loginPhone}
                       onChange={(e) => setLoginPhone(e.target.value)}
-                      placeholder="+254712345678"
+                      placeholder="0712 345 678 or +254712345678"
                       className="w-full px-3.5 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8] disabled:bg-[#f1f5f9]"
                     />
                   </div>

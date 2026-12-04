@@ -293,6 +293,20 @@ export const firebaseProjectInfo = {
   serviceAccountEmail: resolved.serviceAccount?.client_email || null,
 };
 
+export function logAdminSdkStartupDiagnostics(): void {
+  const statusLabel = initCredentialError
+    ? `CREDENTIAL_WARNING (${initCredentialError})`
+    : 'INITIALIZED';
+  console.info(
+    `[FirebaseAdmin] status=${statusLabel} activeProject=${resolved.resolvedProjectId} intendedProject=${INTENDED_FIREBASE_PROJECT_ID} matchesIntended=${firebaseProjectInfo.matchesIntendedProject} db=${resolved.resolvedDatabaseId} credentialSource=${resolved.credentialSource}`
+  );
+  if (resolved.projectMismatchWithServiceAccount) {
+    console.warn(
+      '[FirebaseAdmin] FIREBASE_PROJECT_ID differs from configured service account project_id.'
+    );
+  }
+}
+
 export function isPermissionDeniedError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const record = err as { code?: unknown; message?: unknown };

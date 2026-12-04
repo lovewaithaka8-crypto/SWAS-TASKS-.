@@ -7,12 +7,19 @@ import {
   toggleSavedTask,
 } from '../lib/marketplaceService';
 import { formatKes } from '../lib/validation';
-import type { MarketplaceTask, PublicRoute, TaskBid, WorkspaceRoute } from '../types/marketplace';
+import type {
+  MarketplaceTask,
+  PlatformGlobalSettings,
+  PublicRoute,
+  TaskBid,
+  WorkspaceRoute,
+} from '../types/marketplace';
 
 interface TaskDetailModalProps {
   task: MarketplaceTask | null;
   workerBids: TaskBid[];
   isSaved: boolean;
+  platformSettings?: PlatformGlobalSettings;
   onClose: () => void;
   onNavigate: (route: PublicRoute | WorkspaceRoute) => void;
   onOpenChat?: (conversationId: string) => void;
@@ -23,12 +30,17 @@ export function TaskDetailModal({
   task,
   workerBids,
   isSaved,
+  platformSettings,
   onClose,
   onNavigate,
   onOpenChat,
   onOpenPublicPolicy,
 }: TaskDetailModalProps) {
   const { firebaseUser, userPrivate } = useAuth();
+  const commissionPct = Math.max(
+    0,
+    Math.min(50, Number(platformSettings?.financeSettings?.platformCommissionPercent ?? 10))
+  );
   const [amountKes, setAmountKes] = useState(() => (task ? String(task.budgetKes) : '500'));
   const [deliveryDays, setDeliveryDays] = useState('3');
   const [proposal, setProposal] = useState('');
@@ -314,6 +326,20 @@ export function TaskDetailModal({
                   className="w-full min-h-[100px] px-3 py-2.5 swas-input bg-[#f9fbfe] border border-[#d7e2ef] rounded-[9px] focus:outline-none focus:border-[#1265c8]"
                 />
               </div>
+
+              <p className="text-[12px] text-[#42556f] bg-[#f8fbff] border border-[#dce5f0] rounded-[8px] px-3 py-2">
+                Platform commission rate: <strong>{commissionPct}%</strong>. Estimated net payout on{' '}
+                <span className="tabular-nums">{formatKes(Number(amountKes) || 0)}</span>:{' '}
+                <strong className="text-[#15966b] tabular-nums">
+                  {formatKes(
+                    Math.max(
+                      0,
+                      Math.round(((Number(amountKes) || 0) * (100 - commissionPct)) / 100 * 100) / 100
+                    )
+                  )}
+                </strong>
+                .
+              </p>
 
               {onOpenPublicPolicy && (
                 <p className="text-[12px] text-[#5b6d85]">

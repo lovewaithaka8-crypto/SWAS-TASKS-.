@@ -194,6 +194,37 @@ export function createApiApp(): Express {
     }
   });
 
+  app.get(['/api/v1/platform/status', '/api/platform/status'], async (_req: Request, res: Response) => {
+    try {
+      const health = await checkAdminFirestoreHealth({ checkStorage: false });
+      sendApiSuccess(
+        res,
+        {
+          status: health.status === 'connected' ? 'operational' : health.status,
+          site: 'SWAS TASKS',
+          platform: 'Central Control Centre',
+          firebaseConnected: health.firestoreReadable,
+          intendedProjectId: health.intendedProjectId,
+          activeProjectId: health.activeProjectId,
+          activeDatabaseId: health.activeDatabaseId,
+          matchesIntendedProject: health.matchesIntendedProject,
+          credentialSource: health.credentialSource,
+          endpointsReady: true,
+          detail: health.detail,
+          checkedAt: health.checkedAt,
+        },
+        { message: 'SWAS TASKS platform status checked successfully.' }
+      );
+    } catch (err) {
+      sendApiError(
+        res,
+        503,
+        'PLATFORM_STATUS_UNAVAILABLE',
+        err instanceof Error ? err.message : 'Unable to resolve platform status.'
+      );
+    }
+  });
+
   // Raw body parser exclusively for cryptographic webhook signature verification
   app.post(
     '/api/financial/webhooks/:provider',

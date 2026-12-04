@@ -76,3 +76,15 @@ export async function parseJsonApiResponse<T>(res: Response, url: string): Promi
 
   return (parsed || {}) as T;
 }
+
+export async function safeJsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    throw new Error(
+      `Network connection failed while reaching ${url}. Check your internet connection and try again.`
+    );
+  }
+  return parseJsonApiResponse<T>(res, url);
+}
