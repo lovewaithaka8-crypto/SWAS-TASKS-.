@@ -2,7 +2,6 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import fallbackAppletConfig from '../../firebase-applet-config.json';
 
 export const INTENDED_FIREBASE_PROJECT_ID = 'swas-tasks-control-centre';
 
@@ -16,31 +15,20 @@ const envDatabaseId = (import.meta.env.VITE_FIREBASE_DATABASE_ID || '').trim();
 
 const hasCompleteViteEnvConfig = Boolean(envApiKey && envProjectId && envAppId);
 
-const resolvedConfig = hasCompleteViteEnvConfig
-  ? {
-      apiKey: envApiKey,
-      authDomain: envAuthDomain || `${envProjectId}.firebaseapp.com`,
-      projectId: envProjectId,
-      storageBucket: envStorageBucket || `${envProjectId}.firebasestorage.app`,
-      messagingSenderId: envMessagingSenderId || undefined,
-      appId: envAppId,
-    }
-  : {
-      apiKey: fallbackAppletConfig.apiKey,
-      authDomain: fallbackAppletConfig.authDomain,
-      projectId: fallbackAppletConfig.projectId,
-      storageBucket:
-        (fallbackAppletConfig as { storageBucket?: string }).storageBucket ||
-        `${fallbackAppletConfig.projectId}.firebasestorage.app`,
-      messagingSenderId: (fallbackAppletConfig as { messagingSenderId?: string }).messagingSenderId,
-      appId: fallbackAppletConfig.appId,
-    };
+// Fail closed: never silently connect to the AI Studio starter project's Firebase app.
+// Missing web-app values remain visible in diagnostics and must be configured in Vercel.
+const resolvedProjectId = envProjectId || INTENDED_FIREBASE_PROJECT_ID;
+const resolvedConfig = {
+  apiKey: envApiKey,
+  authDomain: envAuthDomain || `${resolvedProjectId}.firebaseapp.com`,
+  projectId: resolvedProjectId,
+  storageBucket: envStorageBucket || `${resolvedProjectId}.firebasestorage.app`,
+  messagingSenderId: envMessagingSenderId || undefined,
+  appId: envAppId,
+};
 
-// Critical: when targeting swas-tasks-control-centre (or any explicit VITE_FIREBASE_PROJECT_ID),
-// default databaseId to '(default)' unless VITE_FIREBASE_DATABASE_ID is explicitly provided.
-const resolvedDatabaseId = hasCompleteViteEnvConfig
-  ? envDatabaseId || '(default)'
-  : fallbackAppletConfig.firestoreDatabaseId || '(default)';
+// Use SWAS's default Firestore database unless explicitly configured otherwise.
+const resolvedDatabaseId = envDatabaseId || '(default)';
 
 const app = initializeApp(resolvedConfig);
 export const db =
