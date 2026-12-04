@@ -2100,10 +2100,23 @@ export function registerOperationalRoutes(app: Express) {
     }
   });
 
-  app.post(['/api/cron/process-timers', '/api/v1/cron/process-timers'], async (req: OpRequest, res: Response) => {
+  app.all(['/api/cron/process-timers', '/api/v1/cron/process-timers'], async (req: OpRequest, res: Response) => {
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      res.setHeader('Allow', 'GET, POST');
+      sendApiError(res, 405, 'METHOD_NOT_ALLOWED', 'Use GET for scheduled Vercel Cron runs or POST for manual timer runs.');
+      return;
+    }
+
     const cronSecret = (process.env.CRON_SECRET || '').trim();
     const providedSecret = String(req.headers['x-cron-secret'] || '').trim();
-    const hasSecretMatch = Boolean(cronSecret && timingSafeSecretEquals(providedSecret, cronSecret));
+    const authHeader = req.headers.authorization || '';
+    const bearerCredential = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const hasSecretMatch = Boolean(
+      cronSecret && (
+        timingSafeSecretEquals(providedSecret, cronSecret) ||
+        timingSafeSecretEquals(bearerCredential, cronSecret)
+      )
+    );
     let triggerSource: 'cron_endpoint' | 'manual_admin' = 'cron_endpoint';
 
     if (!hasSecretMatch) {
