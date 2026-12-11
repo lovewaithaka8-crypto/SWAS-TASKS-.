@@ -106,6 +106,7 @@ import {
   validateUsername,
 } from './lib/validation';
 import { PolicyReaderModal } from './components/PolicyCentrePages';
+import { EmailVerificationActionPage } from './components/EmailVerificationActionPage';
 import {
   ADMIN_ONLY_ROUTES,
   ALL_WORKSPACE_ROUTES,
@@ -1196,6 +1197,11 @@ function AppRouter() {
     void refreshSessionContext();
     navigate('dashboard');
   };
+
+  const emailActionParams = new URLSearchParams(window.location.search);
+  if (emailActionParams.get('mode') === 'verifyEmail') {
+    return <EmailVerificationActionPage />;
+  }
 
   if (inviteToken) {
     return (
