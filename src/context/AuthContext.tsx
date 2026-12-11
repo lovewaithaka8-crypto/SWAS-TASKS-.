@@ -698,7 +698,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await recordPolicyAcceptances(cred.user.uid, params.acceptedPolicies);
       }
       await provisionAccountDocsWithFallback(cred.user, onboardingData).catch(() => {});
-      await sendEmailVerification(cred.user);
+      await sendEmailVerification(cred.user, {
+        url: 'https://swastasks-hub.vercel.app/#/login',
+        handleCodeInApp: false,
+      });
       setEmailAuthUnavailable(false);
       return true;
     } catch (err) {
@@ -725,7 +728,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const cred = await createUserWithEmailAndPassword(auth, params.email.trim(), params.password);
       await updateProfile(cred.user, { displayName: params.displayName.trim() });
-      await sendEmailVerification(cred.user);
+      await sendEmailVerification(cred.user, {
+        url: 'https://swastasks-hub.vercel.app/#/login',
+        handleCodeInApp: false,
+      });
       setEmailAuthUnavailable(false);
       return cred.user;
     } catch (err) {
@@ -993,7 +999,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function resendVerificationEmail(): Promise<void> {
     if (!firebaseUser) return;
-    await sendEmailVerification(firebaseUser);
+    await sendEmailVerification(firebaseUser, {
+      url: 'https://swastasks-hub.vercel.app/#/login',
+      handleCodeInApp: false,
+    });
   }
 
   async function refreshVerificationState(): Promise<boolean> {
